@@ -846,6 +846,13 @@ class Game {
   }
 
   private readonly botFireEye = new THREE.Vector3();
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+
+  /** A short UI delay that dispose() cancels. */
+  private later(ms: number, run: () => void): void {
+    const timer = setTimeout(() => { this.timers.delete(timer); run(); }, ms);
+    this.timers.add(timer);
+  }
 
   private onBotFire(botId: number, from: THREE.Vector3, to: THREE.Vector3, hit: boolean, weapon: WeaponSpec): void {
     this.effects.tracer(from, to, true);
@@ -869,7 +876,7 @@ class Game {
     const item = renderKillfeedItem(document, killfeedEntry(victim, GAME.KILL_REWARD));
     $("killfeed").prepend(item);
     while ($("killfeed").children.length > 4) $("killfeed").lastElementChild?.remove();
-    setTimeout(() => item.remove(), 4200);
+    this.later(4200, () => item.remove());
     this.updateUI();
 
     if (this.botManager.getAliveCount() === 0 && this.roundManager.stateName === "active") {
@@ -1147,6 +1154,8 @@ class Game {
     if (this.disposed) return;
     this.disposed = true;
     this.loop.stop();
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers.clear();
     if (this.networkMode) networkClient.reset();
     for (const rp of this.remotePlayers.values()) removeAndDispose(rp.mesh);
     this.remotePlayers.clear();

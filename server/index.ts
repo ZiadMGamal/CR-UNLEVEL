@@ -51,6 +51,28 @@ const MAX_ARMOR = 100;
 const ROOM_IDLE_TTL_MS = envNumber("SANDLINE_ROOM_IDLE_TTL_MS", 30 * 60 * 1000);
 /** A room whose players are all disconnected is evicted after this grace period. */
 const EMPTY_ROOM_GRACE_MS = 10000;
+/** Pending "delete this room if it stays empty" timers, cancelled on join and on shutdown. */
+const emptyRoomTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function cancelEmptyRoomTimer(roomCode: string): void {
+  const timer = emptyRoomTimers.get(roomCode);
+  if (timer) clearTimeout(timer);
+  emptyRoomTimers.delete(roomCode);
+}
+
+function scheduleEmptyRoomDelete(roomCode: string): void {
+  cancelEmptyRoomTimer(roomCode);
+  const timer = setTimeout(() => {
+    emptyRoomTimers.delete(roomCode);
+    const r = rooms.get(roomCode);
+    if (r && connectedPlayers(r).length === 0) {
+      rooms.delete(roomCode);
+      broadcastRoomList();
+    }
+  }, EMPTY_ROOM_GRACE_MS);
+  timer.unref(); // never keep the process alive just to tidy an empty room
+  emptyRoomTimers.set(roomCode, timer);
+}
 /** How long a player who dropped mid-match keeps their entry before it is removed. */
 const DISCONNECTED_PLAYER_TTL_MS = envNumber("SANDLINE_DISCONNECTED_TTL_MS", 60000);
 /** First team to win a majority of MAX_ROUNDS takes the match (2 of 3). */
@@ -528,14 +550,7 @@ io.on("connection", (socket: Socket) => {
         checkElimination(room);
 
         if (connectedPlayers(room).length === 0) {
-          setTimeout(() => {
-            const r = rooms.get(roomCode);
-            if (r && connectedPlayers(r).length === 0) {
-              rooms.delete(roomCode);
-              broadcastToRoom(roomCode, { type: "room_closed", reason: "empty" } as any);
-              broadcastRoomList();
-            }
-          }, EMPTY_ROOM_GRACE_MS);
+          scheduleEmptyRoomDelete(roomCode);
         } else {
           updateRoomPlayers(room);
         }
@@ -686,6 +701,7 @@ function handleJoinRoom(socket: Socket, data: C2SJoinRoom): void {
     fireHeld: false,
   };
   room.players.set(playerId, player);
+  cancelEmptyRoomTimer(room.roomCode);
   room.lastActivity = Date.now();
 
   socketToRoom.set(socket.id, data.roomCode);
@@ -742,6 +758,7 @@ function handleLeaveRoom(socket: Socket): void {
     // An empty room is useless in every state, including a match in progress.
     if (connectedPlayers(room).length === 0) {
       rooms.delete(roomCode);
+      cancelEmptyRoomTimer(roomCode);
     } else {
       updateRoomPlayers(room);
     }
@@ -1096,6 +1113,7 @@ function sweepRooms(now: number): void {
     const idleFor = now - room.lastActivity;
     if (room.players.size === 0 || (!connected && idleFor > EMPTY_ROOM_GRACE_MS) || idleFor > ROOM_IDLE_TTL_MS) {
       rooms.delete(code);
+      cancelEmptyRoomTimer(code);
       broadcastToRoom(code, { type: "room_closed", reason: room.players.size === 0 || !connected ? "empty" : "idle" } as any);
       removed = true;
     }
@@ -1104,7 +1122,7 @@ function sweepRooms(now: number): void {
 }
 
 let lastSweep = Date.now();
-setInterval(() => {
+const tickTimer = setInterval(() => {
   const tickNow = Date.now();
   if (tickNow - lastSweep >= 1000) {
     lastSweep = tickNow;
@@ -1151,6 +1169,13 @@ setInterval(() => {
     }
   }
 }, 1000 / TICK_RATE);
+
+// Stop the game loop and pending room timers when the server closes, so the process can exit.
+httpServer.on("close", () => {
+  clearInterval(tickTimer);
+  for (const timer of emptyRoomTimers.values()) clearTimeout(timer);
+  emptyRoomTimers.clear();
+});
 
 httpServer.listen(PORT, () => {
   console.log(`[server] SANDLINE multiplayer server listening on port ${PORT}`);
