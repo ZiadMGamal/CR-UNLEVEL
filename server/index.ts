@@ -38,6 +38,10 @@ const FREEZE_TIME = envNumber("SANDLINE_FREEZE_SECONDS", GAME.FREEZE_SECONDS);
 const ROUND_TIME = envNumber("SANDLINE_ROUND_SECONDS", GAME.ROUND_SECONDS);
 const ROUND_END_DELAY = envNumber("SANDLINE_ROUND_END_SECONDS", 5);
 const MAX_ROUNDS = GAME.MAX_ROUNDS;
+/** A room nobody has touched for this long is evicted, whatever its status. */
+const ROOM_IDLE_TTL_MS = envNumber("SANDLINE_ROOM_IDLE_TTL_MS", 30 * 60 * 1000);
+/** A room whose players are all disconnected is evicted after this grace period. */
+const EMPTY_ROOM_GRACE_MS = 10000;
 /** First team to win a majority of MAX_ROUNDS takes the match (2 of 3). */
 const WIN_SCORE = Math.floor(MAX_ROUNDS / 2) + 1;
 
@@ -376,14 +380,14 @@ io.on("connection", (socket: Socket) => {
         }
 
         const activePlayers = Array.from(room.players.values()).filter(p => !p.disconnectedAt);
-        if (activePlayers.length === 0 && room.status !== "in_progress") {
+        if (activePlayers.length === 0) {
           setTimeout(() => {
             const r = rooms.get(roomCode);
             if (r && Array.from(r.players.values()).every(p => p.disconnectedAt)) {
               rooms.delete(roomCode);
               broadcastToRoom(roomCode, { type: "room_closed", reason: "empty" } as any);
             }
-          }, 10000);
+          }, EMPTY_ROOM_GRACE_MS);
         }
       }
       socketToRoom.delete(socket.id);
@@ -516,6 +520,7 @@ function handleJoinRoom(socket: Socket, data: C2SJoinRoom): void {
     deathTime: null,
   };
   room.players.set(playerId, player);
+  room.lastActivity = Date.now();
 
   socketToRoom.set(socket.id, data.roomCode);
   socketToPlayerId.set(socket.id, playerId);
@@ -554,7 +559,8 @@ function handleLeaveRoom(socket: Socket): void {
       }
     }
 
-    if (room.players.size === 0 && room.status !== "in_progress") {
+    // An empty room is useless in every state, including a match in progress.
+    if (room.players.size === 0) {
       rooms.delete(roomCode);
     } else {
       updateRoomPlayers(room);
@@ -637,6 +643,7 @@ function handlePlayerInput(socket: Socket, data: C2SPlayerInput): void {
   if (!p || !p.alive) return;
 
   const now = Date.now();
+  room.lastActivity = now;
   const dt = (now - p.lastInputTime) / 1000;
   p.lastInputTime = now;
 
@@ -847,7 +854,28 @@ function handlePurchase(socket: Socket, data: C2SPurchase): void {
 
 // ===== Server tick loop =====
 
+/** Removes rooms that can never be used again so they stop counting against MAX_ROOMS. */
+function sweepRooms(now: number): void {
+  let removed = false;
+  for (const [code, room] of rooms) {
+    const connected = Array.from(room.players.values()).some((p) => !p.disconnectedAt);
+    const idleFor = now - room.lastActivity;
+    if (room.players.size === 0 || (!connected && idleFor > EMPTY_ROOM_GRACE_MS) || idleFor > ROOM_IDLE_TTL_MS) {
+      rooms.delete(code);
+      broadcastToRoom(code, { type: "room_closed", reason: room.players.size === 0 || !connected ? "empty" : "idle" } as any);
+      removed = true;
+    }
+  }
+  if (removed) broadcastRoomList();
+}
+
+let lastSweep = Date.now();
 setInterval(() => {
+  const tickNow = Date.now();
+  if (tickNow - lastSweep >= 1000) {
+    lastSweep = tickNow;
+    sweepRooms(tickNow);
+  }
   for (const room of rooms.values()) {
     if (room.status !== "in_progress") continue;
     tickRound(room, 1 / TICK_RATE);
