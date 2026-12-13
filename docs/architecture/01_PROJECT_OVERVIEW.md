@@ -17,8 +17,11 @@
   → freeze (3s) → active (75s).
 - Defenders are **bots** (`src/game/ai/bot.ts`) — count grows per round (`min(2 + round*2, 7)`,
   `boot.ts:spawnBotsForRound`), difficulty escalates easy → hard by round 3.
-- Player movement is physics-driven (Rapier capsule, `src/game/systems/collision.ts`);
-  map collision additionally uses custom circle-vs-AABB sliding (`src/game/world.ts:moveCircle`).
+- Player movement is physics-driven: a Rapier capsule (`src/game/systems/collision.ts`) that
+  stands on floor and wall colliders built from the map (fixed in BUG-002 and BUG-011, covered
+  by `collision.test.ts`; `npm run verify` also asserts the player stays above the floor).
+- Bots slide along walls with `world.moveCircle` and only see or shoot the player through
+  `world.lineOfSight` (fixed in BUG-014, covered by `ai/bot.test.ts`).
 - Weapons: pistol SP-9 (owned), rifle AR-4, sniper LR-8 purchasable; armor purchasable.
   Full roster incl. SMG/shotgun/knife defined in `config.ts:WEAPONS` but not purchasable in
   the buy UI (`Home.tsx` only renders rifle/sniper/armor cards).
@@ -62,7 +65,7 @@ deliberate template contract (`info.md`).
 | F3 | 3 enemy archetypes with distinct behavior | ✅ Done (bots) | `ai/bot.ts` roles entry/support/defense |
 | F4 | Ballistics: spread, movement penalty, recoil, ADS scope, reload, headshots | ✅ Done | `boot.ts:fire()`, `config.ts:WEAPONS` |
 | F5 | Round economy + purchases (rifle, sniper, armor) | ✅ Done | `boot.ts:buy()`, `systems/economy.ts`, `systems/weapons.ts` |
-| F6 | Wall collision + LOS for AI | ✅ Done | `world.ts:moveCircle/lineOfSight`, `ai/bot.ts` |
+| F6 | Wall collision + LOS for AI | ✅ Done (since BUG-014) | `world.ts:moveCircle/lineOfSight` called from `ai/bot.ts`; covered by `ai/bot.test.ts` |
 | F7 | Muzzle/impact FX, tracers, generated audio | ✅ Done | `effects.ts`, `audio.ts` |
 | F8 | Pause / victory / defeat / full restart | ✅ Done | `boot.ts:setMode/pause/resume/endMatch`, DOM screens in `Home.tsx` |
 | F9 | Multiplayer rooms/match/combat | 🟡 Partial | Server core works (unit-tested over real sockets), client UI for lobby is absent — joining is URL-parameter driven only; no lobby screen exists |
