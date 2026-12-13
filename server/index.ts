@@ -17,7 +17,9 @@ import type {
   S2CPlayerInfo, S2CRoomInfo,
 } from "../src/shared/types";
 import { applyDamage } from "../src/game/systems/damage";
-import { GAME, WEAPONS, EQUIPMENT, ATTACKER_SPAWNS, DEFENDER_SPAWNS } from "../src/game/config";
+import { GAME, WEAPONS, EQUIPMENT, ATTACKER_SPAWNS, DEFENDER_SPAWNS, MAP_BLOCKS } from "../src/game/config";
+import { moveDirection, moveCircleAgainstBoxes } from "../src/shared/movement";
+import { rayBlockDistance, rayPlayerHit } from "../src/shared/hitscan";
 
 const PORT = Number(process.env.PORT || 3001);
 const MAX_ROOMS = 100;
@@ -25,6 +27,8 @@ const ROOM_CODE_LENGTH = 6;
 const TICK_RATE = 30;
 const SERVER_MOVE_SPEED = 5.4;
 const MAX_POSITION_DELTA = 10;
+/** Longest gap between two inputs that still counts as continuous movement (idle players resume normally). */
+const MAX_INPUT_DT = 0.1;
 /** Reads a non-negative number from the environment (lets tests shorten the round timers). */
 function envNumber(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -230,7 +234,7 @@ function startMatch(room: Room): void {
     const spawns = p.team === "attackers" ? attackerSpawns : defenderSpawns;
     const idx = p.team === "attackers" ? aIdx++ : dIdx++;
     const pos = spawns[idx % spawns.length];
-    p.position = { x: pos[0], y: 1.68, z: pos[1] };
+    p.position = { x: pos[0], y: 0, z: pos[1] };
     p.lastPosition = { ...p.position };
     p.health = 100;
     p.armor = 0;
@@ -285,7 +289,7 @@ function spawnPlayersForRound(room: Room): void {
     const idx = p.team === "attackers" ? aIdx++ : dIdx++;
     const pos = spawns[idx % spawns.length];
     const survived = p.alive;
-    p.position = { x: pos[0], y: 1.68, z: pos[1] };
+    p.position = { x: pos[0], y: 0, z: pos[1] };
     p.lastPosition = { ...p.position };
     p.rotation = 0;
     p.health = 100;
@@ -477,7 +481,7 @@ function handleCreateRoom(socket: Socket, data: C2SCreateRoom): void {
     alive: true,
     health: 100,
     armor: 0,
-    position: { x: 0, y: 1.68, z: 0 },
+    position: { x: 0, y: 0, z: 0 },
     rotation: 0,
     weapon: "pistol",
     ammo: WEAPONS.pistol.magazine,
@@ -486,7 +490,7 @@ function handleCreateRoom(socket: Socket, data: C2SCreateRoom): void {
     kills: 0,
     deaths: 0,
     lastInputTime: Date.now(),
-    lastPosition: { x: 0, y: 1.68, z: 0 },
+    lastPosition: { x: 0, y: 0, z: 0 },
     disconnectedAt: null,
     deathTime: null,
     owned: new Set<WeaponId>(["pistol", "knife"]),
@@ -545,7 +549,7 @@ function handleJoinRoom(socket: Socket, data: C2SJoinRoom): void {
     alive: true,
     health: 100,
     armor: 0,
-    position: { x: 0, y: 1.68, z: 0 },
+    position: { x: 0, y: 0, z: 0 },
     rotation: 0,
     weapon: "pistol",
     ammo: WEAPONS.pistol.magazine,
@@ -554,7 +558,7 @@ function handleJoinRoom(socket: Socket, data: C2SJoinRoom): void {
     kills: 0,
     deaths: 0,
     lastInputTime: Date.now(),
-    lastPosition: { x: 0, y: 1.68, z: 0 },
+    lastPosition: { x: 0, y: 0, z: 0 },
     disconnectedAt: null,
     deathTime: null,
     owned: new Set<WeaponId>(["pistol", "knife"]),
@@ -691,29 +695,26 @@ function handlePlayerInput(socket: Socket, data: C2SPlayerInput): void {
     return;
   }
   const pitch = Math.max(-1.45, Math.min(1.45, data.pitch));
+  // Buy, freeze and round-end phases: players can look and switch weapons, but not move or shoot.
+  const live = room.roundState === "active";
 
   const now = Date.now();
   room.lastActivity = now;
-  const dt = (now - p.lastInputTime) / 1000;
+  // Clamp the step so a player who stood still for a while is not treated as teleporting.
+  const dt = Math.min(MAX_INPUT_DT, Math.max(0, (now - p.lastInputTime) / 1000));
   p.lastInputTime = now;
 
-  const speed = Math.abs(data.moveX) + Math.abs(data.moveZ);
-  if (!(speed <= 1.5) || !(Math.abs(data.moveX) <= 1) || !(Math.abs(data.moveZ) <= 1)) {
+  // Each axis is in [-1, 1]; diagonals (W+D etc.) are valid and get normalized below.
+  if (!(Math.abs(data.moveX) <= 1) || !(Math.abs(data.moveZ) <= 1)) {
     sendToSocket(socket.id, { type: "error", message: "Invalid movement" } as any);
     return;
   }
 
-  const moveDist = SERVER_MOVE_SPEED * dt * speed;
-  if (!(moveDist <= MAX_POSITION_DELTA)) {
-    sendToSocket(socket.id, { type: "error", message: "Movement too fast" } as any);
-    return;
-  }
-
-  const angle = data.yaw;
-  const dx = Math.sin(angle) * data.moveX * moveDist;
-  const dz = Math.cos(angle) * data.moveZ * moveDist;
-  p.position.x += dx;
-  p.position.z += dz;
+  // Same basis vectors as the client (and handlePlayerFire): forward = (-sin yaw, -cos yaw).
+  const dir = moveDirection(data.yaw, data.moveX, data.moveZ);
+  const moveDist = live ? SERVER_MOVE_SPEED * dt : 0;
+  if (!(moveDist <= MAX_POSITION_DELTA)) return;
+  if (moveDist > 0) moveCircleAgainstBoxes(p.position, dir.x * moveDist, dir.z * moveDist, GAME.PLAYER_RADIUS, MAP_BLOCKS, GAME.MAP_X, GAME.MAP_Z);
   p.rotation = data.yaw;
   p.lastPosition = { ...p.position };
 
@@ -723,11 +724,11 @@ function handlePlayerInput(socket: Socket, data: C2SPlayerInput): void {
     updates: { position: { ...p.position }, rotation: p.rotation },
   } as any);
 
-  if (data.fire) {
+  if (data.fire && live) {
     handlePlayerFire(room, p, data.yaw, pitch);
   }
 
-  if (data.reload) {
+  if (data.reload && live) {
     handlePlayerReload(room, p);
   }
 
@@ -753,33 +754,32 @@ function handlePlayerFire(room: Room, shooter: RoomPlayer, yaw: number, pitch: n
   if (shooter.ammo <= 0) return;
   shooter.ammo--;
 
-  const origin = { x: shooter.position.x, y: shooter.position.y + 1.62, z: shooter.position.z };
+  // Feet-level positions: the shot leaves from the eye, like the client's camera.
+  const origin = { x: shooter.position.x, y: shooter.position.y + GAME.PLAYER_EYE_HEIGHT, z: shooter.position.z };
   const dir = { x: -Math.sin(yaw) * Math.cos(pitch), y: Math.sin(pitch), z: -Math.cos(yaw) * Math.cos(pitch) };
   const len = Math.hypot(dir.x, dir.y, dir.z);
   const ndir = { x: dir.x / len, y: dir.y / len, z: dir.z / len };
 
+  // Walls and crates stop the bullet: nothing behind the first block in its path can be hit.
+  let hitDistance = Math.min(spec.range, rayBlockDistance(origin, ndir, MAP_BLOCKS, spec.range));
   let hitTarget: RoomPlayer | null = null;
-  let hitDistance = spec.range;
   let headshot = false;
 
   for (const other of room.players.values()) {
     if (other.id === shooter.id || !other.alive || other.team === shooter.team) continue;
-    const dist = Math.hypot(other.position.x - origin.x, other.position.y - origin.y, other.position.z - origin.z);
-    if (dist > spec.range) continue;
-    const toTarget = { x: other.position.x - origin.x, y: other.position.y + 0.8 - origin.y, z: other.position.z - origin.z };
-    const tLen = Math.hypot(toTarget.x, toTarget.y, toTarget.z);
-    const dot = (toTarget.x * ndir.x + toTarget.y * ndir.y + toTarget.z * ndir.z) / tLen;
-    if (dot > 0.95 && tLen < hitDistance) {
-      hitDistance = tLen;
+    const hit = rayPlayerHit(origin, ndir, other.position);
+    if (hit && hit.distance <= hitDistance) {
+      hitDistance = hit.distance;
       hitTarget = other;
-      headshot = toTarget.y > 0;
+      headshot = hit.headshot;
     }
   }
 
   if (hitTarget) {
+    // spec.headDamage already is the headshot value: don't multiply it by the head multiplier again.
     const dmg = headshot ? spec.headDamage : spec.damage;
     // Subtract from the victim's current health; never recompute it from a full 100.
-    const result = applyDamage(hitTarget.health, hitTarget.armor, dmg, headshot ? "head" : "torso", false);
+    const result = applyDamage(hitTarget.health, hitTarget.armor, dmg, headshot ? "head" : "torso", false, { headMultiplier: 1 });
     hitTarget.armor = result.armor;
     hitTarget.health = result.health;
 
@@ -952,7 +952,7 @@ setInterval(() => {
       const spawns = p.team === "attackers" ? ATTACKER_SPAWNS : DEFENDER_SPAWNS;
       const pos = spawns[room.respawnIndex % spawns.length];
       room.respawnIndex++;
-      p.position = { x: pos[0], y: 1.68, z: pos[1] };
+      p.position = { x: pos[0], y: 0, z: pos[1] };
       p.lastPosition = { ...p.position };
       p.rotation = 0;
       p.health = 100;

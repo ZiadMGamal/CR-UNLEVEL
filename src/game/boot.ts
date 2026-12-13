@@ -6,13 +6,15 @@ import { AudioSystem } from "./audio";
 import { World } from "./world";
 import { Effects } from "./effects";
 import { EnemyManager, type Enemy, type EnemyCallbacks } from "./enemies";
-import { GAME, WEAPONS, QUALITY, mulberry32, TEAMS, DEFENDER_SPAWNS, MAP_BLOCKS, type TeamId, type WeaponId } from "./config";
+import { GAME, WEAPONS, QUALITY, mulberry32, TEAMS, DEFENDER_SPAWNS, MAP_BLOCKS, type TeamId, type WeaponId, type WeaponSpec } from "./config";
 import { highScore } from "./storage";
 import { RoundManager, type RoundState } from "./systems/round";
 import { EconomyManager } from "./systems/economy";
 import { TeamManager } from "./systems/team";
 import { WeaponSystem } from "./systems/weapons";
 import { applyDamage, type HitRegion, type DamageConfig } from "./systems/damage";
+import { moveDirection } from "../shared/movement";
+import { BODY_BOTTOM_Y, BODY_RADIUS, BODY_TOP_Y, HEAD_CENTER_Y, HEAD_RADIUS } from "../shared/hitscan";
 import { initPhysics, createPlayerCapsule, createPlayerCapsuleAsync, getPlayerPosition, setPlayerPosition, movePlayer, jumpPlayer, isPlayerGrounded, raycast, stepPhysics, addStaticWorldColliders, disposePhysics, getPhysicsGeneration } from "./systems/collision";
 import { BotManager } from "./ai/bot";
 import { networkClient } from "./net/client";
@@ -172,7 +174,7 @@ class Game {
     this.teamManager = new TeamManager();
     this.weaponSystem = new WeaponSystem();
     this.botManager = new BotManager(this.scene, this.world, this.raycaster, {
-      onBotFire: (botId, from, to, accuracy) => this.onBotFire(botId, from, to, accuracy),
+      onBotFire: (botId, from, to, hit, weapon) => this.onBotFire(botId, from, to, hit, weapon),
       onBotKilled: (botId) => this.onBotKilled(botId),
     });
 
@@ -605,6 +607,8 @@ class Game {
 
   private spawnBotsForRound(): void {
     if (!this.botManager) return;
+    // Remove last round's bots first, so reused ids (100, 101, ...) refer to the new ones.
+    this.botManager.dispose();
     const round = this.roundManager.roundNumber;
     const count = Math.min(2 + round * 2, 7);
     const spawns = DEFENDER_SPAWNS;
@@ -848,16 +852,16 @@ class Game {
     this.updateUI();
   }
 
-  private onBotFire(botId: number, from: THREE.Vector3, to: THREE.Vector3, accuracy: number): void {
+  private onBotFire(botId: number, from: THREE.Vector3, to: THREE.Vector3, hit: boolean, weapon: WeaponSpec): void {
     this.effects.tracer(from, to, true);
     this.audio.enemyShot();
+    if (!hit) return; // the bot's accuracy roll missed
     const playerPos = getPlayerPosition();
     if (!playerPos) return;
     const eye = new THREE.Vector3(playerPos.x, playerPos.y + GAME.PLAYER_EYE_HEIGHT, playerPos.z);
-    const dist = from.distanceTo(eye);
-    if (dist > this.weaponSystem.getCurrentSpec().range) return;
+    if (from.distanceTo(eye) > weapon.range) return; // the bot's weapon range, not the player's
     if (this.world.lineOfSight(from, eye, this.raycaster)) {
-      this.damagePlayer(WEAPONS.rifle.damage);
+      this.damagePlayer(weapon.damage);
     }
   }
 
@@ -892,13 +896,14 @@ private onBotKilled(botId: number): void {
     group.position.set(defaultPosition.x, defaultPosition.y, defaultPosition.z);
     group.rotation.y = 0;
     const mat = new THREE.MeshStandardMaterial({ color: player.team === "attackers" ? 0x173f3d : 0x5c4a3a, roughness: 0.8 });
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.3, 0.6, 4, 8), mat);
-    body.position.y = 1.1;
+    // Same hitbox the server tests shots against (src/shared/hitscan.ts), with feet at y = 0.
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(BODY_RADIUS, BODY_TOP_Y - BODY_BOTTOM_Y - 2 * BODY_RADIUS, 4, 8), mat);
+    body.position.y = (BODY_TOP_Y + BODY_BOTTOM_Y) / 2;
     body.userData.botId = player.id;
     body.userData.part = "body";
     group.add(body);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.23, 8, 6), mat);
-    head.position.y = 1.82;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(HEAD_RADIUS, 8, 6), mat);
+    head.position.y = HEAD_CENTER_Y;
     head.userData.botId = player.id;
     head.userData.part = "head";
     group.add(head);
@@ -1006,14 +1011,10 @@ private onBotKilled(botId: number): void {
     const speed = (sprint ? GAME.SPRINT_SPEED : GAME.WALK_SPEED) * (this.aiming ? 0.7 : 1);
 
     if (magnitude > 0.01) {
-      const nx = mx / Math.max(1, magnitude);
-      const nz = mz / Math.max(1, magnitude);
-      const fx = -Math.sin(this.yaw);
-      const fz = -Math.cos(this.yaw);
-      const rx = Math.cos(this.yaw);
-      const rz = -Math.sin(this.yaw);
-      const vx = (rx * nx + fx * nz) * speed;
-      const vz = (rz * nx + fz * nz) * speed;
+      // Shared with the server so both move the player identically.
+      const dir = moveDirection(this.yaw, mx, mz);
+      const vx = dir.x * speed;
+      const vz = dir.z * speed;
       movePlayer(vx, 0, vz);
       this.playerSpeed = speed;
       this.bob += dt * speed * 1.7;
