@@ -32,7 +32,7 @@ export default defineConfig({
     },
     {
       // Preview serves dist/, so build first; vite preview fails on a missing build.
-      command: "npm run build && npx vite preview --port 3000 --strictPort",
+      command: "npm run build:e2e && npx vite preview --port 3000 --strictPort",
       port: 3000,
       timeout: 300000,
       reuseExistingServer: !process.env.CI,

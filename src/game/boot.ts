@@ -5,7 +5,6 @@ import { Input } from "./input";
 import { AudioSystem } from "./audio";
 import { World } from "./world";
 import { Effects } from "./effects";
-import { EnemyManager, type Enemy, type EnemyCallbacks } from "./enemies";
 import { GAME, WEAPONS, QUALITY, mulberry32, TEAMS, DEFENDER_SPAWNS, MAP_BLOCKS, type TeamId, type WeaponId, type WeaponSpec } from "./config";
 import { highScore } from "./storage";
 import { RoundManager, type RoundState } from "./systems/round";
@@ -21,6 +20,7 @@ import { eyePosition, viewDirection, SPAWN_CLEARANCE } from "./systems/aim";
 import { shouldAdvanceSimulation, type GameMode } from "./systems/simulation";
 import { networkClient } from "./net/client";
 import { removeAndDispose } from "./systems/disposal";
+import { TEST_HOOKS_ENABLED } from "./testHooks";
 import { BOT_ROLE_LABELS, fallbackWeaponShape, killfeedEntry, renderKillfeedItem } from "./ui/hud";
 import { NET_TICK_RATE, type S2CPlayerInfo } from "@/shared/types";
 
@@ -90,10 +90,7 @@ class Game {
   private botManager: BotManager;
 
   // Enemies (existing system)
-  private readonly enemies: EnemyManager;
-  private readonly enemyCallbacks: EnemyCallbacks;
   private readonly shootables: THREE.Object3D[] = [];
-  private readonly enemyTargets: THREE.Object3D[] = [];
 
   // Multiplayer
   private networkMode = false;
@@ -171,7 +168,6 @@ class Game {
     this.weaponRig.visible = false;
     this.world = new World(this.scene);
     this.effects = new Effects(this.scene, this.camera);
-    this.enemies = new EnemyManager(this.scene);
     this.input = new Input(canvas);
 
     // Initialize subsystems
@@ -188,12 +184,6 @@ class Game {
       onBotKilled: (botId) => this.onBotKilled(botId),
     });
 
-    this.enemyCallbacks = {
-      damagePlayer: (amount) => this.damagePlayer(amount),
-      enemyShot: (from, to, hit) => { this.effects.tracer(from, to, true); this.audio.enemyShot(); if (!hit) this.effects.burst(to, 3, 0.5); },
-      killed: (enemy, headshot) => this.onEnemyKilled(enemy, headshot),
-    };
-
     this.bindUI();
     this.resize();
     this.setMode("title");
@@ -203,21 +193,25 @@ class Game {
     this.loop.start();
     void this.loadWeapons();
     window.__gameProbe = () => ({ x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z });
-    window.__gameDebug = () => {
-      const model = this.getWeaponModel();
-      const box = model ? new THREE.Box3().setFromObject(model) : null;
-      const center = box ? box.getCenter(new THREE.Vector3()).toArray() : [];
-      const size = box ? box.getSize(new THREE.Vector3()).toArray() : [];
-      return { mode: this.mode, health: this.health, armor: this.armor, credits: this.credits, round: this.roundManager.roundNumber, enemies: this.botManager.getAliveCount(), calls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles, fps: Math.round(this.fps), assets: this.loadedAssets, lastShot: this.lastShot, weapon: { present: !!model, visible: !!model?.visible, center, size } };
-    };
-    window.__gameTest = {
-      start: () => this.beginMatch(),
-      busy: () => { this.beginMatch(); this.updateUI(); },
-      target: () => { const bots = this.botManager.getBots(); const e = bots.find((bot) => bot.isAlive); if (e) { this.yaw = 0; this.pitch = -0.15; e.getGroup().position.set(this.playerPos.x, 0, this.playerPos.z - 3); } },
-      winRound: () => { for (const b of this.botManager.getBots()) if (b.isAlive) b.takeDamage(999); },
-      loseRound: () => { this.grace = 0; this.damagePlayer(999); },
-      end: (victory) => { this.kills = victory ? 2 : 0; this.endMatch(); },
-    };
+    // The hooks below can win rounds or end the match, so they only exist in dev and
+    // e2e builds (BUG-039). __gameProbe above only reads the player's position.
+    if (TEST_HOOKS_ENABLED) {
+      window.__gameDebug = () => {
+        const model = this.getWeaponModel();
+        const box = model ? new THREE.Box3().setFromObject(model) : null;
+        const center = box ? box.getCenter(new THREE.Vector3()).toArray() : [];
+        const size = box ? box.getSize(new THREE.Vector3()).toArray() : [];
+        return { mode: this.mode, health: this.health, armor: this.armor, credits: this.credits, round: this.roundManager.roundNumber, enemies: this.botManager.getAliveCount(), calls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles, fps: Math.round(this.fps), assets: this.loadedAssets, lastShot: this.lastShot, weapon: { present: !!model, visible: !!model?.visible, center, size } };
+      };
+      window.__gameTest = {
+        start: () => this.beginMatch(),
+        busy: () => { this.beginMatch(); this.updateUI(); },
+        target: () => { const bots = this.botManager.getBots(); const e = bots.find((bot) => bot.isAlive); if (e) { this.yaw = 0; this.pitch = -0.15; e.getGroup().position.set(this.playerPos.x, 0, this.playerPos.z - 3); } },
+        winRound: () => { for (const b of this.botManager.getBots()) if (b.isAlive) b.takeDamage(999); },
+        loseRound: () => { this.grace = 0; this.damagePlayer(999); },
+        end: (victory) => { this.kills = victory ? 2 : 0; this.endMatch(); },
+      };
+    }
 
     // Multiplayer setup
     if (multiplayer) {
@@ -415,7 +409,7 @@ class Game {
 
     const params = new URLSearchParams(location.search);
     if (params.get("state") === "play") this.beginMatch();
-    if (params.get("state") === "busy") window.__gameTest.busy();
+    if (params.get("state") === "busy") window.__gameTest?.busy();
   }
 
   private on<T extends Event>(target: Window | Document | HTMLElement, type: string, fn: (event: T) => void, options?: AddEventListenerOptions): void {
@@ -795,16 +789,14 @@ class Game {
 
     this.raycaster.set(_origin, _direction);
     this.raycaster.far = spec.range;
-    this.enemies.targets(this.enemyTargets);
     this.shootables.length = 0;
-    this.shootables.push(...this.world.collisionMeshes, ...this.enemyTargets, ...this.botManager.getShootableTargets());
+    this.shootables.push(...this.world.collisionMeshes, ...this.botManager.getShootableTargets());
     const hit = this.raycaster.intersectObjects(this.shootables, true)[0];
 
     if (hit) {
       _end.copy(hit.point);
-      const enemy = hit.object.userData.enemy as Enemy | undefined;
       const botId = hit.object.userData.botId as number | undefined;
-      this.lastShot = `${hit.object.name || "mesh"}:${hit.object.userData.part || "world"}:${enemy ? `${enemy.hp}/${enemy.role}` : botId ? `bot:${botId}` : "obstacle"}@${hit.distance.toFixed(2)}`;
+      this.lastShot = `${hit.object.name || "mesh"}:${hit.object.userData.part || "world"}:${botId !== undefined ? `bot:${botId}` : "obstacle"}@${hit.distance.toFixed(2)}`;
 
       if (botId !== undefined) {
         const headshot = hit.object.userData.part === "head";
@@ -820,23 +812,6 @@ class Game {
         }
         this.audio.sfx("hit");
         this.updateUI();
-      } else if (enemy?.alive) {
-        const headshot = hit.object.userData.part === "head";
-        const dmg = headshot ? spec.headDamage : spec.damage;
-        const killed = enemy.damage(dmg, headshot, this.enemyCallbacks) === "dead";
-        if (killed) {
-          this.hits++;
-          this.kills++;
-          this.economy.rewardKill("attackers");
-          this.showHitmarker(true);
-          this.effects.burst(_end, 14, 2.8);
-          this.audio.sfx("hit");
-        } else {
-          this.hits++;
-          this.showHitmarker(false);
-          this.effects.burst(_end, 8, 2.8);
-          this.audio.sfx("hit");
-        }
       } else {
         this.effects.burst(_end, 7, 1.8);
       }
@@ -876,6 +851,13 @@ class Game {
   }
 
   private readonly botFireEye = new THREE.Vector3();
+  private readonly timers = new Set<ReturnType<typeof setTimeout>>();
+
+  /** A short UI delay that dispose() cancels. */
+  private later(ms: number, run: () => void): void {
+    const timer = setTimeout(() => { this.timers.delete(timer); run(); }, ms);
+    this.timers.add(timer);
+  }
 
   private onBotFire(botId: number, from: THREE.Vector3, to: THREE.Vector3, hit: boolean, weapon: WeaponSpec): void {
     this.effects.tracer(from, to, true);
@@ -899,7 +881,7 @@ class Game {
     const item = renderKillfeedItem(document, killfeedEntry(victim, GAME.KILL_REWARD));
     $("killfeed").prepend(item);
     while ($("killfeed").children.length > 4) $("killfeed").lastElementChild?.remove();
-    setTimeout(() => item.remove(), 4200);
+    this.later(4200, () => item.remove());
     this.updateUI();
 
     if (this.botManager.getAliveCount() === 0 && this.roundManager.stateName === "active") {
@@ -936,15 +918,6 @@ class Game {
     group.visible = player.alive;
     this.scene.add(group);
     this.remotePlayers.set(player.id, { id: player.id, name: player.name, team: player.team, position: defaultPosition, rotation: 0, health: player.health, armor: player.armor, weapon: player.weapon, alive: player.alive, mesh: group, interpolatedPosition: { ...defaultPosition }, interpolatedRotation: 0, lastUpdateTime: Date.now() });
-  }
-
-  private onEnemyKilled(enemy: Enemy, headshot: boolean): void {
-    const role = enemy.role === "heavy" ? "ثقيل" : enemy.role === "rusher" ? "مهاجم" : "مقاتل";
-    const item = renderKillfeedItem(document, killfeedEntry(role, GAME.KILL_REWARD, headshot));
-    $("killfeed").prepend(item);
-    while ($("killfeed").children.length > 4) $("killfeed").lastElementChild?.remove();
-    setTimeout(() => item.remove(), 4200);
-    this.updateUI();
   }
 
   private showHitmarker(kill: boolean): void {
@@ -1186,6 +1159,8 @@ class Game {
     if (this.disposed) return;
     this.disposed = true;
     this.loop.stop();
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers.clear();
     if (this.networkMode) networkClient.reset();
     for (const rp of this.remotePlayers.values()) removeAndDispose(rp.mesh);
     this.remotePlayers.clear();
