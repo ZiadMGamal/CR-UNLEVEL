@@ -11,7 +11,8 @@ import type { World } from "../world";
 import type { WeaponSpec } from "../config";
 
 export interface BotCallbacks {
-  onBotFire: (botId: number, from: THREE.Vector3, to: THREE.Vector3, accuracy: number) => void;
+  /** `hit` is the bot's own accuracy roll; `weapon` is the bot's weapon (range and damage). */
+  onBotFire: (botId: number, from: THREE.Vector3, to: THREE.Vector3, hit: boolean, weapon: WeaponSpec) => void;
   onBotKilled: (botId: number) => void;
 }
 
@@ -46,6 +47,9 @@ const DIFFICULTY: Record<BotDifficulty, {
   hard: { detectionDelay: 0.25, reactionTime: 0.2, aimAccuracy: 0.80, recoilControl: 0.78, mistakeFrequency: 0.1, coverUsage: 0.75, aggression: 0.8 },
   expert: { detectionDelay: 0.12, reactionTime: 0.12, aimAccuracy: 0.92, recoilControl: 0.9, mistakeFrequency: 0.04, coverUsage: 0.9, aggression: 0.9 },
 };
+
+/** Collision radius used when bots move around the map's obstacles. */
+const BOT_RADIUS = 0.35;
 
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -174,7 +178,10 @@ export class BotController {
 
   update(dt: number, playerPos: THREE.Vector3, playerAlive: boolean, world: World): void {
     if (this._state === "dead") {
+      // Corpses sink and disappear instead of standing upright as bullet shields.
       this.dying -= dt;
+      this.group.position.y = Math.min(0, this.dying - 0.8);
+      if (this.dying <= 0) this.group.visible = false;
       return;
     }
 
@@ -221,7 +228,8 @@ export class BotController {
     const dot = facing.dot(_v3);
     const inFov = dot > 0.3; // ~72 degree FOV
 
-    if (playerAlive && dist < 40 && inFov) {
+    // Walls block sight: only a clear line from eye to eye counts as seeing the player.
+    if (playerAlive && dist < 40 && inFov && this.world.lineOfSight(_v1, _v2, this.raycaster)) {
       this.detectionTimer -= dt;
       if (this.detectionTimer <= 0) {
         this.playerKnown = true;
@@ -246,23 +254,23 @@ export class BotController {
 
   private updatePatrol(dt: number): void {
     if (this.playerKnown) { this.setState("acquireTarget"); return; }
-    this.moveTowards(this.targetPosition, dt * 0.5);
+    this.moveTowards(this.targetPosition, dt, 0.5);
     if (this.position.distanceTo(this.targetPosition) < 1) {
       this.setState("idle");
     }
   }
 
   private updateMoveToObjective(dt: number): void {
-    this.moveTowards(this.targetPosition, dt * 0.8);
+    this.moveTowards(this.targetPosition, dt, 0.8);
     if (this.playerKnown) this.setState("acquireTarget");
   }
 
   private updateSeekCover(dt: number): void {
-    this.moveTowards(this.targetPosition, dt * 0.7);
+    this.moveTowards(this.targetPosition, dt, 0.7);
   }
 
   private updateInvestigate(dt: number): void {
-    this.moveTowards(this.lastSeenPlayer, dt * 0.6);
+    this.moveTowards(this.lastSeenPlayer, dt, 0.6);
     if (this.position.distanceTo(this.lastSeenPlayer) < 1.5) this.setState("search");
   }
 
@@ -292,7 +300,7 @@ export class BotController {
   private updateEngaging(dt: number, playerPos: THREE.Vector3, world: World): void {
     this.lookAt(playerPos);
     if (!this.playerKnown) { this.setState("search"); return; }
-    if (this.cooldown <= 0) {
+    if (this.cooldown <= 0 && this.ammo > 0) {
       this.cooldown = this.weaponSpec.interval * (1.2 - this.difficulty.recoilControl * 0.4);
       const accuracy = this.difficulty.aimAccuracy;
       const hit = this.rng() < accuracy;
@@ -304,16 +312,24 @@ export class BotController {
         to.z += (this.rng() - 0.5) * 3.0;
       }
       const from = this.position.clone().add(new THREE.Vector3(0, 1.5, 0));
-      this.callbacks.onBotFire(this.id, from, to, accuracy);
+      this.callbacks.onBotFire(this.id, from, to, hit, this.weaponSpec);
       this.ammo--;
     }
-    if (this.ammo <= 0) this.setState("reloading");
+    if (this.ammo <= 0) this.startReload();
     if (this.hp < 40 && this.rng() < this.difficulty.mistakeFrequency * 0.5) this.setState("retreating");
+  }
+
+  private startReload(): void {
+    if (this.reserve <= 0) { this.setState("retreating"); return; } // dry: nothing left to load
+    this.reloadTimer = this.weaponSpec.reload;
+    this.setState("reloading");
   }
 
   private updateReloading(dt: number): void {
     if (this.reloadTimer <= 0) {
-      this.ammo = this.weaponSpec.magazine;
+      const loaded = Math.min(this.weaponSpec.magazine - this.ammo, this.reserve);
+      this.ammo += loaded;
+      this.reserve -= loaded;
       this.setState("idle");
     }
   }
@@ -321,12 +337,12 @@ export class BotController {
   private updateRetreating(dt: number, playerPos: THREE.Vector3): void {
     _v1.subVectors(this.position, playerPos).normalize();
     this.targetPosition.copy(this.position).addScaledVector(_v1, 8);
-    this.moveTowards(this.targetPosition, dt * 0.9);
+    this.moveTowards(this.targetPosition, dt, 0.9);
     if (this.stateTimer > 5) this.setState("guard");
   }
 
   private updateFlanking(dt: number, playerPos: THREE.Vector3): void {
-    this.moveTowards(this.targetPosition, dt * 0.7);
+    this.moveTowards(this.targetPosition, dt, 0.7);
     if (this.playerKnown) this.setState("acquireTarget");
   }
 
@@ -354,15 +370,20 @@ export class BotController {
     }
   }
 
-  private moveTowards(target: THREE.Vector3, speed: number): void {
+  /** Walk toward `target` at `speedScale` × the bot's configured speed, sliding along walls. */
+  private moveTowards(target: THREE.Vector3, dt: number, speedScale: number): void {
     _v1.subVectors(target, this.position);
     _v1.y = 0;
     const dist = _v1.length();
     if (dist > 0.05) {
       _v1.normalize();
+      const speed = this.config.speed * speedScale;
       this.velocity.copy(_v1).multiplyScalar(speed);
-      this.position.addScaledVector(this.velocity, 0.016);
+      const step = Math.min(speed * dt, dist);
+      this.world.moveCircle(this.position, _v1.x * step, _v1.z * step, BOT_RADIUS);
       this.group.position.copy(this.position);
+    } else {
+      this.velocity.set(0, 0, 0);
     }
   }
 
@@ -408,7 +429,6 @@ export class BotManager {
       weapon,
     }, this.callbacks, position);
     this.bots.push(bot);
-    this.shootableTargets.push(bot.getGroup());
     return bot;
   }
 
@@ -420,10 +440,15 @@ export class BotManager {
 
   getBots(): BotController[] { return this.bots; }
   getAliveCount(): number { return this.bots.filter(b => b.isAlive).length; }
-  getShootableTargets(): THREE.Object3D[] { return this.shootableTargets; }
+  /** Only living bots can be hit; dead ones no longer absorb bullets. */
+  getShootableTargets(): THREE.Object3D[] {
+    this.shootableTargets.length = 0;
+    for (const bot of this.bots) if (bot.isAlive) this.shootableTargets.push(bot.getGroup());
+    return this.shootableTargets;
+  }
 
   damageBot(botId: number, amount: number, headshot: boolean): boolean {
-    const bot = this.bots.find(b => b.id === botId);
+    const bot = this.bots.find(b => b.id === botId && b.isAlive);
     if (!bot || !bot.isAlive) return false;
     return bot.takeDamage(amount);
   }

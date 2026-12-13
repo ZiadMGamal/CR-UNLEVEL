@@ -6,7 +6,7 @@ import { AudioSystem } from "./audio";
 import { World } from "./world";
 import { Effects } from "./effects";
 import { EnemyManager, type Enemy, type EnemyCallbacks } from "./enemies";
-import { GAME, WEAPONS, QUALITY, mulberry32, TEAMS, DEFENDER_SPAWNS, MAP_BLOCKS, type TeamId, type WeaponId } from "./config";
+import { GAME, WEAPONS, QUALITY, mulberry32, TEAMS, DEFENDER_SPAWNS, MAP_BLOCKS, type TeamId, type WeaponId, type WeaponSpec } from "./config";
 import { highScore } from "./storage";
 import { RoundManager, type RoundState } from "./systems/round";
 import { EconomyManager } from "./systems/economy";
@@ -172,7 +172,7 @@ class Game {
     this.teamManager = new TeamManager();
     this.weaponSystem = new WeaponSystem();
     this.botManager = new BotManager(this.scene, this.world, this.raycaster, {
-      onBotFire: (botId, from, to, accuracy) => this.onBotFire(botId, from, to, accuracy),
+      onBotFire: (botId, from, to, hit, weapon) => this.onBotFire(botId, from, to, hit, weapon),
       onBotKilled: (botId) => this.onBotKilled(botId),
     });
 
@@ -605,6 +605,8 @@ class Game {
 
   private spawnBotsForRound(): void {
     if (!this.botManager) return;
+    // Remove last round's bots first, so reused ids (100, 101, ...) refer to the new ones.
+    this.botManager.dispose();
     const round = this.roundManager.roundNumber;
     const count = Math.min(2 + round * 2, 7);
     const spawns = DEFENDER_SPAWNS;
@@ -848,16 +850,16 @@ class Game {
     this.updateUI();
   }
 
-  private onBotFire(botId: number, from: THREE.Vector3, to: THREE.Vector3, accuracy: number): void {
+  private onBotFire(botId: number, from: THREE.Vector3, to: THREE.Vector3, hit: boolean, weapon: WeaponSpec): void {
     this.effects.tracer(from, to, true);
     this.audio.enemyShot();
+    if (!hit) return; // the bot's accuracy roll missed
     const playerPos = getPlayerPosition();
     if (!playerPos) return;
     const eye = new THREE.Vector3(playerPos.x, playerPos.y + GAME.PLAYER_EYE_HEIGHT, playerPos.z);
-    const dist = from.distanceTo(eye);
-    if (dist > this.weaponSystem.getCurrentSpec().range) return;
+    if (from.distanceTo(eye) > weapon.range) return; // the bot's weapon range, not the player's
     if (this.world.lineOfSight(from, eye, this.raycaster)) {
-      this.damagePlayer(WEAPONS.rifle.damage);
+      this.damagePlayer(weapon.damage);
     }
   }
 
