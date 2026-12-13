@@ -20,6 +20,8 @@ import { BotManager } from "./ai/bot";
 import { eyePosition, viewDirection, SPAWN_CLEARANCE } from "./systems/aim";
 import { shouldAdvanceSimulation, type GameMode } from "./systems/simulation";
 import { networkClient } from "./net/client";
+import { removeAndDispose } from "./systems/disposal";
+import { BOT_ROLE_LABELS, fallbackWeaponShape, killfeedEntry, renderKillfeedItem } from "./ui/hud";
 import { NET_TICK_RATE, type S2CPlayerInfo } from "@/shared/types";
 
 /** Weapons with a model file in public/assets/weapons/<id>/model.glb (see CREDITS.md). */
@@ -272,7 +274,7 @@ class Game {
       networkClient.onPlayerLeft = (playerId) => {
         const rp = this.remotePlayers.get(playerId);
         if (rp) {
-          this.scene.remove(rp.mesh);
+          removeAndDispose(rp.mesh);
           this.remotePlayers.delete(playerId);
         }
       };
@@ -519,10 +521,11 @@ class Game {
 
   private makeFallbackWeapon(id: WeaponId): THREE.Group {
     const group = new THREE.Group();
-    const mat = new THREE.MeshStandardMaterial({ color: id === "rifle" ? 0x364644 : 0x596044, roughness: 0.55, metalness: 0.35 });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.13, id === "rifle" ? 0.75 : 1.0), mat);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.45, 8), mat);
-    barrel.rotation.x = Math.PI / 2; barrel.position.z = -0.55; group.add(body, barrel);
+    const shape = fallbackWeaponShape(id);
+    const mat = new THREE.MeshStandardMaterial({ color: shape.color, roughness: 0.55, metalness: 0.35 });
+    const body = new THREE.Mesh(new THREE.BoxGeometry(...shape.body), mat);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, shape.barrelLength, 8), mat);
+    barrel.rotation.x = Math.PI / 2; barrel.position.z = shape.barrelZ; group.add(body, barrel);
     group.visible = id === this.currentWeapon;
     return group;
   }
@@ -872,25 +875,28 @@ class Game {
     this.updateUI();
   }
 
+  private readonly botFireEye = new THREE.Vector3();
+
   private onBotFire(botId: number, from: THREE.Vector3, to: THREE.Vector3, hit: boolean, weapon: WeaponSpec): void {
     this.effects.tracer(from, to, true);
     this.audio.enemyShot();
     if (!hit) return; // the bot's accuracy roll missed
     const playerPos = getPlayerPosition();
     if (!playerPos) return;
-    const eye = new THREE.Vector3(playerPos.x, playerPos.y + GAME.PLAYER_EYE_HEIGHT, playerPos.z);
+    const eye = eyePosition(this.botFireEye, playerPos);
     if (from.distanceTo(eye) > weapon.range) return; // the bot's weapon range, not the player's
     if (this.world.lineOfSight(from, eye, this.raycaster)) {
       this.damagePlayer(weapon.damage);
     }
   }
 
-private onBotKilled(botId: number): void {
+  private onBotKilled(botId: number): void {
     this.kills++;
     this.economy.rewardKill("attackers");
 
-    const item = document.createElement("div");
-    item.innerHTML = `<b>أنت</b> › 특수 요원 <span>+$${GAME.KILL_REWARD}</span>`;
+    const bot = this.botManager.getBots().find((b) => b.id === botId);
+    const victim = bot ? BOT_ROLE_LABELS[bot.role] : BOT_ROLE_LABELS.entry;
+    const item = renderKillfeedItem(document, killfeedEntry(victim, GAME.KILL_REWARD));
     $("killfeed").prepend(item);
     while ($("killfeed").children.length > 4) $("killfeed").lastElementChild?.remove();
     setTimeout(() => item.remove(), 4200);
@@ -934,8 +940,7 @@ private onBotKilled(botId: number): void {
 
   private onEnemyKilled(enemy: Enemy, headshot: boolean): void {
     const role = enemy.role === "heavy" ? "ثقيل" : enemy.role === "rusher" ? "مهاجم" : "مقاتل";
-    const item = document.createElement("div");
-    item.innerHTML = `<b>أنت</b> ${headshot ? "◈" : "›"} ${role} <span>+$${GAME.KILL_REWARD}</span>`;
+    const item = renderKillfeedItem(document, killfeedEntry(role, GAME.KILL_REWARD, headshot));
     $("killfeed").prepend(item);
     while ($("killfeed").children.length > 4) $("killfeed").lastElementChild?.remove();
     setTimeout(() => item.remove(), 4200);
@@ -1092,7 +1097,6 @@ private onBotKilled(botId: number): void {
       }
     }
 
-    this.updateCamera(dt);
     this.updateUI();
   }
 
@@ -1107,13 +1111,15 @@ private onBotKilled(botId: number): void {
 
     const spec = WEAPONS[this.currentWeapon];
     const targetFov = this.aiming ? spec.fov : 75;
-    this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 12));
+    // Exponential smoothing gives the same feel at 60, 120 or 144 Hz.
+    const smoothing = 1 - Math.exp(-12 * dt);
+    this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, smoothing);
     this.camera.updateProjectionMatrix();
 
     const aimX = this.aiming ? 0.0 : 0.30;
     const aimY = this.aiming ? -0.235 : -0.31;
-    this.weaponRig.position.x = THREE.MathUtils.lerp(this.weaponRig.position.x, aimX + Math.sin(this.bob * 0.5) * 0.006, dt * 12);
-    this.weaponRig.position.y = THREE.MathUtils.lerp(this.weaponRig.position.y, aimY - Math.abs(Math.sin(this.bob)) * 0.008, dt * 12);
+    this.weaponRig.position.x = THREE.MathUtils.lerp(this.weaponRig.position.x, aimX + Math.sin(this.bob * 0.5) * 0.006, smoothing);
+    this.weaponRig.position.y = THREE.MathUtils.lerp(this.weaponRig.position.y, aimY - Math.abs(Math.sin(this.bob)) * 0.008, smoothing);
     this.weaponRig.position.z = -0.67 + this.weaponKick * 0.075;
     this.weaponRig.rotation.x = -this.weaponKick * 0.055;
     $("scope").classList.toggle("active", this.aiming && this.currentWeapon === "sniper" && this.mode === "playing");
@@ -1125,7 +1131,7 @@ private onBotKilled(botId: number): void {
     const now = performance.now();
     const dt = Math.min(0.05, (now - this.lastFrame) / 1000);
     this.lastFrame = now;
-    if (this.mode !== "title") this.updateCamera(dt);
+    this.updateCamera(dt); // once per rendered frame (it used to run in update() as well)
     this.renderer.render(this.scene, this.camera);
     this.fpsTime += dt;
     this.fpsFrames++;
@@ -1180,6 +1186,9 @@ private onBotKilled(botId: number): void {
     if (this.disposed) return;
     this.disposed = true;
     this.loop.stop();
+    if (this.networkMode) networkClient.reset();
+    for (const rp of this.remotePlayers.values()) removeAndDispose(rp.mesh);
+    this.remotePlayers.clear();
     this.input.dispose();
     this.audio.dispose();
     if (this.botManager) this.botManager.dispose();
@@ -1199,6 +1208,9 @@ private onBotKilled(botId: number): void {
     delete window.__gameProbe;
     delete window.__gameDebug;
     delete window.__gameTest;
+    delete window.__roomCode;
+    window.__GAME_READY__ = false;
+    window.__ASSETS_READY__ = false;
   }
 }
 

@@ -6,6 +6,7 @@
  */
 
 import * as THREE from "three";
+import { removeAndDispose } from "../systems/disposal";
 import { WEAPONS, type WeaponId, mulberry32, TEAMS, type TeamId } from "../config";
 import type { World } from "../world";
 import type { WeaponSpec } from "../config";
@@ -54,6 +55,13 @@ const BOT_RADIUS = 0.35;
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
+// Scratch vectors for the 60 Hz bot update, so a tick allocates nothing.
+const EYE_OFFSET = new THREE.Vector3(0, 1.5, 0);
+const FORWARD = new THREE.Vector3(0, 0, 1);
+const _facing = new THREE.Vector3();
+const _fireFrom = new THREE.Vector3();
+const _fireTo = new THREE.Vector3();
+const _lookPoint = new THREE.Vector3();
 
 export class BotController {
   readonly id: number;
@@ -155,6 +163,7 @@ export class BotController {
   get positionVec(): THREE.Vector3 { return this.position; }
   get botState(): BotState { return this._state; }
   get team(): TeamId { return this.config.team; }
+  get role(): BotConfig["role"] { return this.config.role; }
   get hpValue(): number { return this.hp; }
 
   private setState(next: BotState): void {
@@ -219,13 +228,12 @@ export class BotController {
 
   private perceive(playerPos: THREE.Vector3, playerAlive: boolean, dt: number): void {
     // Simple distance + FOV check
-    _v1.copy(this.position).add(new THREE.Vector3(0, 1.5, 0));
-    _v2.copy(playerPos).add(new THREE.Vector3(0, 1.5, 0));
+    _v1.copy(this.position).add(EYE_OFFSET);
+    _v2.copy(playerPos).add(EYE_OFFSET);
     const dist = _v1.distanceTo(_v2);
     _v3.subVectors(_v2, _v1).normalize();
 
-    const facing = new THREE.Vector3(0, 0, 1).applyQuaternion(this.group.quaternion);
-    const dot = facing.dot(_v3);
+    const dot = _facing.copy(FORWARD).applyQuaternion(this.group.quaternion).dot(_v3);
     const inFov = dot > 0.3; // ~72 degree FOV
 
     // Walls block sight: only a clear line from eye to eye counts as seeing the player.
@@ -304,14 +312,14 @@ export class BotController {
       this.cooldown = this.weaponSpec.interval * (1.2 - this.difficulty.recoilControl * 0.4);
       const accuracy = this.difficulty.aimAccuracy;
       const hit = this.rng() < accuracy;
-      const dir = new THREE.Vector3().subVectors(playerPos, this.position).normalize();
-      const to = playerPos.clone();
+      const to = _fireTo.copy(playerPos);
       if (!hit) {
         to.x += (this.rng() - 0.5) * 3.0;
         to.y += (this.rng() - 0.5) * 2.0;
         to.z += (this.rng() - 0.5) * 3.0;
       }
-      const from = this.position.clone().add(new THREE.Vector3(0, 1.5, 0));
+      // onBotFire reads these vectors straight away and keeps no reference to them.
+      const from = _fireFrom.copy(this.position).add(EYE_OFFSET);
       this.callbacks.onBotFire(this.id, from, to, hit, this.weaponSpec);
       this.ammo--;
     }
@@ -366,7 +374,7 @@ export class BotController {
     _v1.subVectors(target, this.position);
     _v1.y = 0;
     if (_v1.lengthSq() > 0.0001) {
-      this.group.lookAt(this.position.clone().add(_v1));
+      this.group.lookAt(_lookPoint.copy(this.position).add(_v1));
     }
   }
 
@@ -454,7 +462,7 @@ export class BotManager {
   }
 
   dispose(): void {
-    for (const bot of this.bots) this.scene.remove(bot.getGroup());
+    for (const bot of this.bots) removeAndDispose(bot.getGroup());
     this.bots.length = 0;
     this.shootableTargets.length = 0;
   }
