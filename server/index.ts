@@ -17,7 +17,7 @@ import type {
   S2CPlayerInfo, S2CRoomInfo,
 } from "../src/shared/types";
 import { applyDamage } from "../src/game/systems/damage";
-import { WEAPONS, EQUIPMENT, ATTACKER_SPAWNS, DEFENDER_SPAWNS } from "../src/game/config";
+import { GAME, WEAPONS, EQUIPMENT, ATTACKER_SPAWNS, DEFENDER_SPAWNS } from "../src/game/config";
 
 const PORT = Number(process.env.PORT || 3001);
 const MAX_ROOMS = 100;
@@ -25,7 +25,21 @@ const ROOM_CODE_LENGTH = 6;
 const TICK_RATE = 30;
 const SERVER_MOVE_SPEED = 5.4;
 const MAX_POSITION_DELTA = 10;
-const RESPAWN_DELAY = 3000;
+/** Reads a non-negative number from the environment (lets tests shorten the round timers). */
+function envNumber(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const v = Number(raw);
+  return Number.isFinite(v) && v >= 0 ? v : fallback;
+}
+const RESPAWN_DELAY = envNumber("SANDLINE_RESPAWN_MS", 3000);
+const BUY_TIME = envNumber("SANDLINE_BUY_SECONDS", GAME.BUY_SECONDS);
+const FREEZE_TIME = envNumber("SANDLINE_FREEZE_SECONDS", GAME.FREEZE_SECONDS);
+const ROUND_TIME = envNumber("SANDLINE_ROUND_SECONDS", GAME.ROUND_SECONDS);
+const ROUND_END_DELAY = envNumber("SANDLINE_ROUND_END_SECONDS", 5);
+const MAX_ROUNDS = GAME.MAX_ROUNDS;
+/** First team to win a majority of MAX_ROUNDS takes the match (2 of 3). */
+const WIN_SCORE = Math.floor(MAX_ROUNDS / 2) + 1;
 
 const httpServer = createServer();
 const io = new IOServer(httpServer, {
@@ -161,7 +175,7 @@ function startMatch(room: Room): void {
   room.status = "in_progress";
   room.roundState = "buy";
   room.round = 1;
-  room.roundTimer = 20;
+  room.roundTimer = BUY_TIME;
   room.teamScores = { attackers: 0, defenders: 0 };
   room.roundEnded = false;
 
@@ -196,6 +210,112 @@ function startMatch(room: Room): void {
     teamScores: room.teamScores,
     players: Array.from(room.players.values()).map(createPlayerInfo),
   } as any);
+}
+
+// ===== Round lifecycle =====
+
+function broadcastRoundState(room: Room): void {
+  broadcastToRoom(room.roomCode, {
+    type: "round_state",
+    state: room.roundState,
+    round: room.round,
+    roundTimeLeft: room.roundTimer,
+    teamScores: room.teamScores,
+  } as any);
+}
+
+/** Ends the current round exactly once and schedules the move to the next round. */
+function endRound(room: Room, winner: TeamId): void {
+  if (room.roundEnded || room.status !== "in_progress") return;
+  room.roundEnded = true;
+  room.teamScores[winner]++;
+  room.roundState = "ending";
+  room.roundTimer = ROUND_END_DELAY;
+  broadcastRoundState(room);
+}
+
+/** Puts every connected player back at a team spawn for a new round. */
+function spawnPlayersForRound(room: Room): void {
+  let aIdx = 0, dIdx = 0;
+  for (const p of room.players.values()) {
+    if (p.disconnectedAt) continue;
+    const spawns = p.team === "attackers" ? ATTACKER_SPAWNS : DEFENDER_SPAWNS;
+    const idx = p.team === "attackers" ? aIdx++ : dIdx++;
+    const pos = spawns[idx % spawns.length];
+    const survived = p.alive;
+    p.position = { x: pos[0], y: 1.68, z: pos[1] };
+    p.lastPosition = { ...p.position };
+    p.rotation = 0;
+    p.health = 100;
+    p.alive = true;
+    p.deathTime = null;
+    if (!survived) {
+      // Players who died lose their purchases, like in round-based shooters.
+      p.armor = 0;
+      p.weapon = "pistol";
+    }
+    const spec = WEAPONS[p.weapon];
+    p.ammo = spec.magazine;
+    p.reserve = spec.reserve;
+    broadcastToRoom(room.roomCode, {
+      type: "player_spawned",
+      playerId: p.id,
+      position: p.position,
+      team: p.team,
+      health: p.health,
+      armor: p.armor,
+      weapon: p.weapon,
+    } as any);
+  }
+}
+
+function startNextRound(room: Room): void {
+  room.round++;
+  room.roundState = "buy";
+  room.roundTimer = BUY_TIME;
+  room.roundEnded = false;
+  spawnPlayersForRound(room);
+  broadcastRoundState(room);
+}
+
+function finishMatch(room: Room): void {
+  if (room.status === "finished") return;
+  room.status = "finished";
+  room.roundState = "matchOver";
+  room.roundTimer = 0;
+  const { attackers, defenders } = room.teamScores;
+  const winner: TeamId | null = attackers > defenders ? "attackers" : defenders > attackers ? "defenders" : null;
+  broadcastRoundState(room);
+  broadcastToRoom(room.roomCode, { type: "match_over", winner, teamScores: { ...room.teamScores } } as any);
+  broadcastRoomList();
+}
+
+/** Advances one room's round state machine by dt seconds (called from the tick loop). */
+function tickRound(room: Room, dt: number): void {
+  room.roundTimer = Math.max(0, room.roundTimer - dt);
+  if (room.roundTimer > 0) return;
+  switch (room.roundState) {
+    case "buy":
+      room.roundState = "freeze";
+      room.roundTimer = FREEZE_TIME;
+      broadcastRoundState(room);
+      break;
+    case "freeze":
+      room.roundState = "active";
+      room.roundTimer = ROUND_TIME;
+      broadcastRoundState(room);
+      break;
+    case "active":
+      // Nobody was eliminated before the clock ran out: defenders hold.
+      endRound(room, "defenders");
+      break;
+    case "ending": {
+      const { attackers, defenders } = room.teamScores;
+      if (attackers >= WIN_SCORE || defenders >= WIN_SCORE || room.round >= MAX_ROUNDS) finishMatch(room);
+      else startNextRound(room);
+      break;
+    }
+  }
 }
 
 // ===== Socket handlers =====
@@ -631,18 +751,8 @@ function handlePlayerFire(room: Room, shooter: RoomPlayer, yaw: number, pitch: n
 
       const aliveAttackers = Array.from(room.players.values()).filter(p => p.team === "attackers" && p.alive).length;
       const aliveDefenders = Array.from(room.players.values()).filter(p => p.team === "defenders" && p.alive).length;
-      if (!room.roundEnded && (aliveAttackers === 0 || aliveDefenders === 0)) {
-        room.roundEnded = true;
-        const winner = aliveAttackers === 0 ? "defenders" : "attackers";
-        room.teamScores[winner]++;
-        room.roundState = "ending";
-        broadcastToRoom(room.roomCode, {
-          type: "round_state",
-          state: room.roundState,
-          round: room.round,
-          roundTimeLeft: room.roundTimer,
-          teamScores: room.teamScores,
-        } as any);
+      if (room.roundState === "active" && (aliveAttackers === 0 || aliveDefenders === 0)) {
+        endRound(room, aliveAttackers === 0 ? "defenders" : "attackers");
       }
     }
 
@@ -740,31 +850,12 @@ function handlePurchase(socket: Socket, data: C2SPurchase): void {
 setInterval(() => {
   for (const room of rooms.values()) {
     if (room.status !== "in_progress") continue;
-    room.roundTimer -= 1 / TICK_RATE;
-    if (room.roundTimer <= 0 && room.roundState === "buy") {
-      room.roundState = "freeze";
-      room.roundTimer = 3;
-      broadcastToRoom(room.roomCode, {
-        type: "round_state",
-        state: room.roundState,
-        round: room.round,
-        roundTimeLeft: room.roundTimer,
-        teamScores: room.teamScores,
-      } as any);
-    } else if (room.roundTimer <= 0 && room.roundState === "freeze") {
-      room.roundState = "active";
-      room.roundTimer = 75;
-      broadcastToRoom(room.roomCode, {
-        type: "round_state",
-        state: room.roundState,
-        round: room.round,
-        roundTimeLeft: room.roundTimer,
-        teamScores: room.teamScores,
-      } as any);
-    }
+    tickRound(room, 1 / TICK_RATE);
+    if (room.status !== "in_progress") continue;
 
     // Server-authoritative respawn: dead players return to a team spawn after
-    // RESPAWN_DELAY, no more than once per death.
+    // RESPAWN_DELAY, no more than once per death, and only while the round is live.
+    if (room.roundState !== "active") continue;
     const now = Date.now();
     for (const p of room.players.values()) {
       if (p.alive || !p.deathTime) continue;
