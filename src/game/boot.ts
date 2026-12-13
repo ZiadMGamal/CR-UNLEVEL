@@ -6,14 +6,14 @@ import { AudioSystem } from "./audio";
 import { World } from "./world";
 import { Effects } from "./effects";
 import { EnemyManager, type Enemy, type EnemyCallbacks } from "./enemies";
-import { GAME, WEAPONS, QUALITY, mulberry32, TEAMS, DEFENDER_SPAWNS, type TeamId, type WeaponId } from "./config";
+import { GAME, WEAPONS, QUALITY, mulberry32, TEAMS, DEFENDER_SPAWNS, MAP_BLOCKS, type TeamId, type WeaponId } from "./config";
 import { highScore } from "./storage";
 import { RoundManager, type RoundState } from "./systems/round";
 import { EconomyManager } from "./systems/economy";
 import { TeamManager } from "./systems/team";
 import { WeaponSystem } from "./systems/weapons";
 import { applyDamage, type HitRegion, type DamageConfig } from "./systems/damage";
-import { initPhysics, createPlayerCapsule, createPlayerCapsuleAsync, getPlayerPosition, setPlayerPosition, movePlayer, jumpPlayer, isPlayerGrounded, raycast, stepPhysics, addWallCollider, disposePhysics } from "./systems/collision";
+import { initPhysics, createPlayerCapsule, createPlayerCapsuleAsync, getPlayerPosition, setPlayerPosition, movePlayer, jumpPlayer, isPlayerGrounded, raycast, stepPhysics, addStaticWorldColliders, disposePhysics } from "./systems/collision";
 import { BotManager } from "./ai/bot";
 import { networkClient } from "./net/client";
 import type { S2CPlayerInfo } from "@/shared/types";
@@ -1059,6 +1059,7 @@ export async function startGame(canvas: HTMLCanvasElement, multiplayer?: { serve
   window.__ASSETS_READY__ = false;
   activeGame = new Game(canvas, multiplayer);
   await initPhysics({ x: 0, y: -GAME.GRAVITY, z: 0 });
+  addStaticWorldColliders(MAP_BLOCKS, GAME.MAP_X, GAME.MAP_Z);
   await createPlayerCapsuleAsync({ x: 0, y: GAME.PLAYER_HEIGHT, z: 13.5 }, GAME.PLAYER_RADIUS, GAME.PLAYER_HEIGHT);
 }
 export function stopGame(): void { activeGame?.dispose(); activeGame = null; }

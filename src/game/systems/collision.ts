@@ -118,6 +118,31 @@ export function addWallCollider(
   return world.createCollider(desc);
 }
 
+/**
+ * Registers the static arena geometry with Rapier: a ground slab whose top face is y = 0,
+ * one cuboid per map block, and tall invisible perimeter walls so the player can never
+ * leave the playable area even by jumping on top of cover.
+ */
+export function addStaticWorldColliders(
+  blocks: ReadonlyArray<{ x: number; z: number; w: number; d: number; h: number }>,
+  mapHalfX: number,
+  mapHalfZ: number,
+): void {
+  if (!world) return;
+  // Ground: 100 x 100 m slab, 1 m thick, top surface at y = 0.
+  addWallCollider(0, -0.5, 0, 50, 0.5, 50);
+  for (const b of blocks) {
+    addWallCollider(b.x, b.h / 2, b.z, b.w / 2, b.h / 2, b.d / 2);
+  }
+  // Perimeter boundary walls, 10 m tall, just outside the playable rectangle.
+  const t = 0.5;
+  const h = 5;
+  addWallCollider(-mapHalfX - t, h, 0, t, h, mapHalfZ + 2 * t);
+  addWallCollider(mapHalfX + t, h, 0, t, h, mapHalfZ + 2 * t);
+  addWallCollider(0, h, -mapHalfZ - t, mapHalfX + 2 * t, h, t);
+  addWallCollider(0, h, mapHalfZ + t, mapHalfX + 2 * t, h, t);
+}
+
 export function addCapsuleCollider(
   x: number, y: number, z: number,
   radius: number, height: number,
