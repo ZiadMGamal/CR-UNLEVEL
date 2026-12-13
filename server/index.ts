@@ -4,11 +4,12 @@
  */
 
 import { createServer } from "node:http";
-import { randomInt } from "node:crypto";
+import { randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { Server as IOServer, Socket } from "socket.io";
 import type {
   TeamId, WeaponId, RoundState,
-  C2SCreateRoom, C2SJoinRoom, C2SLeaveRoom, C2SSetReady, C2SSetTeam,
+  C2SCreateRoom, C2SJoinRoom,
+  C2SRejoinRoom, C2SLeaveRoom, C2SSetReady, C2SSetTeam,
   C2SStartMatch, C2SPlayerInput, C2SPurchase, C2SChat,
   S2CRoomCreated, S2CRoomJoined, S2CError, S2CPlayerList, S2CPlayerJoined,
   S2CPlayerLeft, S2CPlayerUpdated, S2CHostChanged, S2CRoomClosed,
@@ -94,7 +95,16 @@ const ALLOWED_ORIGINS = (process.env.CLIENT_ORIGIN || "http://localhost:3000,htt
   .map((o) => o.trim())
   .filter(Boolean);
 
-const httpServer = createServer();
+// Plain HTTP: a health check for load balancers and orchestrators. Socket.IO handles its own path first.
+const httpServer = createServer((req, res) => {
+  if (req.method === "GET" && (req.url === "/healthz" || req.url?.startsWith("/healthz?"))) {
+    res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    res.end(JSON.stringify({ status: "ok", rooms: rooms.size, uptimeSeconds: Math.round(process.uptime()) }));
+    return;
+  }
+  res.writeHead(404, { "Content-Type": "text/plain" });
+  res.end("Not found");
+});
 const io = new IOServer(httpServer, {
   cors: {
     origin: ALLOWED_ORIGINS,
@@ -137,6 +147,8 @@ interface RoomPlayer {
   lastInputTime: number;
   lastPosition: { x: number; y: number; z: number };
   disconnectedAt: number | null;
+  /** Secret handed to this player's client so a reconnecting socket can take the seat back. */
+  reconnectToken: string;
   deathTime: number | null;
   _lastShotTime?: number;
   /** When the reload in progress finishes (ms since epoch), or null when not reloading. */
@@ -214,6 +226,15 @@ function generateRoomCode(): string {
     code += chars.charAt(randomInt(chars.length)); // unguessable invite codes
   }
   return code;
+}
+
+function newReconnectToken(): string {
+  return randomBytes(24).toString("base64url");
+}
+
+function tokenMatches(expected: string, given: unknown): boolean {
+  if (typeof given !== "string" || given.length !== expected.length) return false;
+  return timingSafeEqual(Buffer.from(expected), Buffer.from(given));
 }
 
 function createPlayerInfo(p: RoomPlayer): S2CPlayerInfo {
@@ -513,6 +534,7 @@ io.on("connection", (socket: Socket) => {
       switch (message.type) {
         case "create_room": handleCreateRoom(socket, message as unknown as C2SCreateRoom); break;
         case "join_room": handleJoinRoom(socket, message as unknown as C2SJoinRoom); break;
+        case "rejoin_room": handleRejoinRoom(socket, message as unknown as C2SRejoinRoom); break;
         case "leave_room": handleLeaveRoom(socket); break;
         case "set_ready": handleSetReady(socket, message as unknown as C2SSetReady); break;
         case "set_team": handleSetTeam(socket, message as unknown as C2SSetTeam); break;
@@ -624,6 +646,7 @@ function handleCreateRoom(socket: Socket, data: C2SCreateRoom): void {
     lastInputTime: Date.now(),
     lastPosition: { x: 0, y: 0, z: 0 },
     disconnectedAt: null,
+    reconnectToken: newReconnectToken(),
     deathTime: null,
     owned: new Set<WeaponId>(["pistol", "knife"]),
     weaponAmmo: {},
@@ -644,6 +667,7 @@ function handleCreateRoom(socket: Socket, data: C2SCreateRoom): void {
     playerId,
     playerName: player.name,
     team,
+    reconnectToken: player.reconnectToken,
   } as any);
 
   updateRoomPlayers(room);
@@ -694,6 +718,7 @@ function handleJoinRoom(socket: Socket, data: C2SJoinRoom): void {
     lastInputTime: Date.now(),
     lastPosition: { x: 0, y: 0, z: 0 },
     disconnectedAt: null,
+    reconnectToken: newReconnectToken(),
     deathTime: null,
     owned: new Set<WeaponId>(["pistol", "knife"]),
     weaponAmmo: {},
@@ -704,22 +729,94 @@ function handleJoinRoom(socket: Socket, data: C2SJoinRoom): void {
   cancelEmptyRoomTimer(room.roomCode);
   room.lastActivity = Date.now();
 
-  socketToRoom.set(socket.id, data.roomCode);
+  socketToRoom.set(socket.id, room.roomCode);
   socketToPlayerId.set(socket.id, playerId);
-  socket.join(data.roomCode);
+  socket.join(room.roomCode);
 
   sendToSocket(socket.id, {
     type: "room_joined",
-    roomCode: data.roomCode,
+    roomCode: room.roomCode,
     roomName: room.roomName,
     playerId,
     playerName: player.name,
     team,
     players: Array.from(room.players.values()).map(createPlayerInfo),
     hostId: room.hostId,
+    reconnectToken: player.reconnectToken,
   } as any);
   // Everyone already in the room hears about the newcomer.
-  socket.to(data.roomCode).emit("message", { type: "player_joined", player: createPlayerInfo(player) });
+  socket.to(room.roomCode).emit("message", { type: "player_joined", player: createPlayerInfo(player) });
+
+  updateRoomPlayers(room);
+  broadcastRoomList();
+}
+
+/**
+ * A client whose connection dropped gets a new socket id when Socket.IO reconnects. With the
+ * token from room_created / room_joined it takes its old seat back (same id, team, score and
+ * credits) instead of being refused with "Match already in progress".
+ */
+function handleRejoinRoom(socket: Socket, data: C2SRejoinRoom): void {
+  if (socketToRoom.get(socket.id)) {
+    sendToSocket(socket.id, { type: "error", message: "Already in a room" } as any);
+    return;
+  }
+  const room = typeof data.roomCode === "string" ? rooms.get(data.roomCode.trim().toUpperCase()) : undefined;
+  const player = room ? Array.from(room.players.values()).find((p) => tokenMatches(p.reconnectToken, data.reconnectToken)) : undefined;
+  if (!room || !player) {
+    sendToSocket(socket.id, { type: "error", message: "Rejoin failed" } as any);
+    return;
+  }
+
+  // The old socket may not have timed out yet: detach it so it can no longer act for this player.
+  for (const [oldSocketId, id] of socketToPlayerId) {
+    if (id !== player.id || oldSocketId === socket.id) continue;
+    socketToPlayerId.delete(oldSocketId);
+    socketToRoom.delete(oldSocketId);
+    io.sockets.sockets.get(oldSocketId)?.disconnect(true);
+  }
+
+  const wasAway = player.disconnectedAt !== null;
+  player.disconnectedAt = null;
+  if (wasAway && room.status === "in_progress" && !player.alive) {
+    if (room.roundState === "buy" || room.roundState === "freeze") {
+      player.alive = true; // nobody has fired yet this round: just stand back up at the spawn
+    } else if (player.deathTime === null) {
+      player.deathTime = Date.now(); // back in after the normal respawn delay
+    }
+  }
+  player.reconnectToken = newReconnectToken(); // single use: a leaked old token is worthless
+  cancelEmptyRoomTimer(room.roomCode);
+  room.lastActivity = Date.now();
+  if (!room.players.has(room.hostId) || room.players.get(room.hostId)?.disconnectedAt) room.hostId = player.id;
+
+  socketToRoom.set(socket.id, room.roomCode);
+  socketToPlayerId.set(socket.id, player.id);
+  socket.join(room.roomCode);
+
+  sendToSocket(socket.id, {
+    type: "room_joined",
+    roomCode: room.roomCode,
+    roomName: room.roomName,
+    playerId: player.id,
+    playerName: player.name,
+    team: player.team,
+    players: connectedPlayers(room).map(createPlayerInfo),
+    hostId: room.hostId,
+    reconnectToken: player.reconnectToken,
+    rejoined: true,
+  } as any);
+  if (room.status === "in_progress") {
+    sendToSocket(socket.id, {
+      type: "round_state",
+      state: room.roundState,
+      round: room.round,
+      roundTimeLeft: room.roundTimer,
+      teamScores: room.teamScores,
+    } as any);
+    sendToSocket(socket.id, { type: "score_update", playerId: player.id, kills: player.kills, deaths: player.deaths, credits: player.credits } as any);
+  }
+  if (wasAway) socket.to(room.roomCode).emit("message", { type: "player_joined", player: createPlayerInfo(player) });
 
   updateRoomPlayers(room);
   broadcastRoomList();
@@ -1171,6 +1268,19 @@ const tickTimer = setInterval(() => {
 }, 1000 / TICK_RATE);
 
 // Stop the game loop and pending room timers when the server closes, so the process can exit.
+// Graceful shutdown for container restarts: tell players, stop the loop, close sockets, exit.
+let shuttingDown = false;
+function shutdown(signal: string): void {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[server] ${signal} received, shutting down`);
+  for (const code of rooms.keys()) broadcastToRoom(code, { type: "room_closed", reason: "server_shutdown" } as any);
+  setTimeout(() => process.exit(0), 5000).unref(); // never hang a restart
+  io.close(() => process.exit(0));
+}
+process.once("SIGTERM", () => shutdown("SIGTERM"));
+process.once("SIGINT", () => shutdown("SIGINT"));
+
 httpServer.on("close", () => {
   clearInterval(tickTimer);
   for (const timer of emptyRoomTimers.values()) clearTimeout(timer);

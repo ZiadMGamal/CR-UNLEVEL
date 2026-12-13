@@ -8,7 +8,7 @@ import { io, type Socket } from "socket.io-client";
 import type {
   NetworkMessage, S2CPlayerInfo, S2CRoomInfo, TeamId, WeaponId, RoundState,
   C2SPlayerInput, C2SSetReady, C2SSetTeam, C2SStartMatch, C2SJoinRoom,
-  C2SCreateRoom, C2SLeaveRoom, C2SPurchase, C2SChat,
+  C2SCreateRoom, C2SLeaveRoom, C2SPurchase, C2SChat, C2SRejoinRoom,
 } from "@/shared/types";
 
 interface RemotePlayer {
@@ -34,6 +34,8 @@ export class NetworkClient {
   private reconnecting = false;
   private roomCode: string | null = null;
   private playerId: string | null = null;
+  /** From room_created / room_joined: lets this client take its seat back after a reconnect. */
+  private reconnectToken: string | null = null;
 
   // Callbacks
   onConnect?: () => void;
@@ -71,8 +73,14 @@ export class NetworkClient {
     this.socket.on("connect", () => {
       console.log("[NET] socket connect");
       this.connected = true;
+      const resumed = this.reconnecting && this.roomCode !== null && this.reconnectToken !== null;
       this.reconnecting = false;
       this.onConnectionStatus?.(true, false);
+      if (resumed) {
+        // Same match, new socket: ask for our old seat instead of starting over.
+        this.send({ type: "rejoin_room", roomCode: this.roomCode!, reconnectToken: this.reconnectToken! } as C2SRejoinRoom);
+        return;
+      }
       this.onConnect?.();
     });
     this.socket.on("disconnect", (reason: string) => {
@@ -98,14 +106,21 @@ export class NetworkClient {
         // The host is in the room too: remember who we are, like for room_joined.
         this.playerId = msg.playerId;
         this.roomCode = msg.roomCode;
+        this.reconnectToken = msg.reconnectToken ?? null;
         this.onRoomCreated?.(msg.roomCode, msg.roomName, msg.playerId, msg.playerName, msg.team);
         break;
       case "room_joined":
         this.playerId = msg.playerId;
         this.roomCode = msg.roomCode;
+        this.reconnectToken = msg.reconnectToken ?? null;
         this.onRoomJoined?.(msg.roomCode, msg.roomName, msg.playerId, msg.playerName, msg.team, msg.players, msg.hostId);
         break;
       case "error":
+        if (msg.message === "Rejoin failed") {
+          // The seat is gone (the match ended or the server restarted).
+          this.roomCode = null;
+          this.reconnectToken = null;
+        }
         this.onError?.(msg.message);
         break;
       case "player_list":
@@ -188,6 +203,8 @@ export class NetworkClient {
 
   leaveRoom(): void {
     this.send({ type: "leave_room" } as C2SLeaveRoom);
+    this.roomCode = null;
+    this.reconnectToken = null;
   }
 
   setReady(ready: boolean): void {
@@ -244,6 +261,7 @@ export class NetworkClient {
     this.reconnecting = false;
     this.roomCode = null;
     this.playerId = null;
+    this.reconnectToken = null;
   }
 
   get isConnected(): boolean { return this.connected; }

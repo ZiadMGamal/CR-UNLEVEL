@@ -34,6 +34,15 @@ Facts to respect (from `info.md` + `scripts/build-output.ts`):
   (Playwright tests and config).
 - `npm run build:server` bundles the server with esbuild into `dist/server/index.js`
   (npm packages stay external), and `npm run start:server` runs it with plain `node`.
+- Operations (BUG-040): `GET /healthz` returns `200 {"status":"ok"}` for load balancers;
+  `SIGTERM`/`SIGINT` tell players the server is closing, stop the game loop, close sockets and
+  exit with code 0 (forced after 5 s). Players get a single-use `reconnectToken` in
+  `room_created`/`room_joined`; after Socket.IO reconnects, the client sends `rejoin_room` and
+  takes back its seat (same id, team, score) for as long as the server keeps it
+  (`SANDLINE_DISCONNECTED_TTL_MS`, default 60 s).
+- Still open: rooms live in one process's memory (lost on restart, no horizontal scaling) and
+  players have no accounts. Both need a product decision (a store such as Redis, an auth
+  provider) before they can be built.
 
 ## 3. Runtime Topology (production, target minimal)
 

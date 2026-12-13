@@ -37,4 +37,30 @@ describe("server shutdown (BUG-036)", () => {
     expect(closed, out).not.toBeNull();
     expect(exitedAt - Number(closed![1])).toBeLessThan(1000);
   }, 15000);
+
+  it("shuts down cleanly on SIGTERM (BUG-040)", async () => {
+    const child = spawn(process.execPath, ["--import", "tsx", "server/index.ts"], {
+      cwd: root,
+      env: { ...process.env, PORT: "31473", CLIENT_ORIGIN: "" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    child.stdout.on("data", (d) => { out += d; });
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error(`server did not start:\n${out}`)), 10000);
+      child.stdout.on("data", () => { if (out.includes("listening on port")) { clearTimeout(timeout); resolve(); } });
+    });
+    const health = await fetch("http://localhost:31473/healthz");
+    expect(health.status).toBe(200);
+
+    const sentAt = Date.now();
+    child.kill("SIGTERM");
+    const code = await new Promise<number | null>((resolve, reject) => {
+      const killer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("no exit after SIGTERM")); }, 5000);
+      child.on("exit", (c) => { clearTimeout(killer); resolve(c); });
+    });
+    expect(code).toBe(0);
+    expect(Date.now() - sentAt).toBeLessThan(2000);
+    expect(out).toContain("SIGTERM received");
+  }, 20000);
 });

@@ -42,6 +42,13 @@ export interface C2SJoinRoom {
   playerName: string;
 }
 
+/** Sent after an automatic reconnect to take back a seat in a match (BUG-040). */
+export interface C2SRejoinRoom {
+  type: "rejoin_room";
+  roomCode: string;
+  reconnectToken: string;
+}
+
 export interface C2SLeaveRoom {
   type: "leave_room";
 }
@@ -94,6 +101,8 @@ export interface S2CRoomCreated {
   playerId: string;
   playerName: string;
   team: TeamId;
+  /** Secret that lets this player take back their seat after a dropped connection. */
+  reconnectToken: string;
 }
 
 export interface S2CRoomJoined {
@@ -105,6 +114,10 @@ export interface S2CRoomJoined {
   team: TeamId;
   players: S2CPlayerInfo[];
   hostId: string;
+  /** Secret that lets this player take back their seat after a dropped connection. */
+  reconnectToken: string;
+  /** True when this answers a rejoin_room after a reconnect. */
+  rejoined?: boolean;
 }
 
 export interface S2CError {
@@ -279,7 +292,7 @@ export type S2CRoomInfo = {
   hostId?: string;
 };
 
-export type NetworkMessage = C2SCreateRoom | C2SJoinRoom | C2SLeaveRoom |
+export type NetworkMessage = C2SCreateRoom | C2SJoinRoom | C2SRejoinRoom | C2SLeaveRoom |
   C2SSetReady | C2SSetTeam | C2SStartMatch | C2SPlayerInput |
   C2SPurchase | C2SChat |
   S2CRoomCreated | S2CRoomJoined | S2CError | S2CPlayerList |
