@@ -49,7 +49,7 @@ export default function Home() {
           </div>
           <div className="ammo-panel"><small id="weapon-name">AR-4</small><div><strong id="ammo">30</strong><span>/</span><b id="reserve">90</b></div><em id="reload-label"></em></div>
           <div id="killfeed" className="killfeed"></div>
-          <div className="controls-hint">WASD حركة <i>•</i> R تلقيم <i>•</i> 1/2 سلاح <i>•</i> Shift ركض</div>
+          <div className="controls-hint">WASD حركة <i>•</i> R تلقيم <i>•</i> 1/2/3 سلاح <i>•</i> Shift ركض</div>
         </div>
 
         <div id="crosshair" className="crosshair"><i></i><i></i><i></i><i></i><b></b></div>

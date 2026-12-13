@@ -227,6 +227,17 @@ export interface S2CMatchOver {
   teamScores: { attackers: number; defenders: number };
 }
 
+/** A chat line relayed by the server to everyone in the room. */
+export interface S2CChat {
+  type: "chat";
+  playerId: string;
+  playerName: string;
+  message: string;
+}
+
+/** Longest chat message the server relays (characters). */
+export const MAX_CHAT_LENGTH = 200;
+
 export interface S2CConnectionStatus {
   type: "connection_status";
   connected: boolean;
@@ -267,4 +278,4 @@ export type NetworkMessage = C2SCreateRoom | C2SJoinRoom | C2SLeaveRoom |
   S2CRoomClosed | S2CRoomList | S2CMatchStart | S2CRoundState |
   S2CPlayerSpawned | S2CPlayerDied | S2CPlayerRespawned |
   S2CShootValidated | S2CReloaded | S2CWeaponSwitched |
-  S2CScoreUpdate | S2CMatchOver | S2CConnectionStatus;
+  S2CScoreUpdate | S2CMatchOver | S2CChat | S2CConnectionStatus;

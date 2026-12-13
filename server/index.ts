@@ -9,7 +9,7 @@ import { Server as IOServer, Socket } from "socket.io";
 import type {
   TeamId, WeaponId, RoundState,
   C2SCreateRoom, C2SJoinRoom, C2SLeaveRoom, C2SSetReady, C2SSetTeam,
-  C2SStartMatch, C2SPlayerInput, C2SPurchase,
+  C2SStartMatch, C2SPlayerInput, C2SPurchase, C2SChat,
   S2CRoomCreated, S2CRoomJoined, S2CError, S2CPlayerList, S2CPlayerJoined,
   S2CPlayerLeft, S2CPlayerUpdated, S2CHostChanged, S2CRoomClosed,
   S2CRoomList, S2CMatchStart, S2CRoundState, S2CPlayerSpawned,
@@ -17,9 +17,11 @@ import type {
   S2CWeaponSwitched, S2CScoreUpdate, S2CMatchOver, S2CConnectionStatus,
   S2CPlayerInfo, S2CRoomInfo,
 } from "../src/shared/types";
+import { MAX_CHAT_LENGTH } from "../src/shared/types";
 import { applyDamage } from "../src/game/systems/damage";
 import { GAME, WEAPONS, EQUIPMENT, ATTACKER_SPAWNS, DEFENDER_SPAWNS, MAP_BLOCKS } from "../src/game/config";
 import { moveDirection, moveCircleAgainstBoxes } from "../src/shared/movement";
+import { triggerFires } from "../src/shared/firing";
 import { rayBlockDistance, rayPlayerHit } from "../src/shared/hitscan";
 
 const PORT = Number(process.env.PORT || 3001);
@@ -49,6 +51,8 @@ const MAX_ARMOR = 100;
 const ROOM_IDLE_TTL_MS = envNumber("SANDLINE_ROOM_IDLE_TTL_MS", 30 * 60 * 1000);
 /** A room whose players are all disconnected is evicted after this grace period. */
 const EMPTY_ROOM_GRACE_MS = 10000;
+/** How long a player who dropped mid-match keeps their entry before it is removed. */
+const DISCONNECTED_PLAYER_TTL_MS = envNumber("SANDLINE_DISCONNECTED_TTL_MS", 60000);
 /** First team to win a majority of MAX_ROUNDS takes the match (2 of 3). */
 const WIN_SCORE = Math.floor(MAX_ROUNDS / 2) + 1;
 
@@ -113,6 +117,10 @@ interface RoomPlayer {
   disconnectedAt: number | null;
   deathTime: number | null;
   _lastShotTime?: number;
+  /** When the reload in progress finishes (ms since epoch), or null when not reloading. */
+  reloadEndsAt: number | null;
+  /** Whether the trigger was down in the previous input, for the semi-automatic rule. */
+  fireHeld: boolean;
   /** Weapons this player has bought (or starts with) this life. */
   owned: Set<WeaponId>;
   /** Saved magazine/reserve for every owned weapon that is not currently in hand. */
@@ -144,6 +152,7 @@ function refillAmmo(p: RoomPlayer): void {
 function equipWeapon(p: RoomPlayer, id: WeaponId): boolean {
   if (!p.owned.has(id)) return false;
   if (id === p.weapon) return true;
+  p.reloadEndsAt = null; // switching cancels a reload; nothing is refilled
   p.weaponAmmo[p.weapon] = { ammo: p.ammo, reserve: p.reserve };
   const saved = p.weaponAmmo[id];
   p.weapon = id;
@@ -209,9 +218,33 @@ function createRoomInfo(r: Room): S2CRoomInfo {
   };
 }
 
+/** Players whose socket is still connected (disconnected ones may only be waiting to be swept). */
+function connectedPlayers(r: Room): RoomPlayer[] {
+  return Array.from(r.players.values()).filter((p) => !p.disconnectedAt);
+}
+
+/** Hands the host role to another connected player when the host leaves, in any room state. */
+function migrateHost(r: Room, leavingId: string): void {
+  if (r.hostId !== leavingId) return;
+  const next = connectedPlayers(r).find((p) => p.id !== leavingId);
+  if (!next) return;
+  r.hostId = next.id;
+  broadcastToRoom(r.roomCode, { type: "host_changed", newHostId: next.id } as any);
+}
+
+/** Ends a live round when one side has nobody left standing. */
+function checkElimination(r: Room): void {
+  if (r.status !== "in_progress" || r.roundState !== "active") return;
+  const alive = (team: TeamId) => Array.from(r.players.values()).some((p) => p.team === team && p.alive);
+  const attackersAlive = alive("attackers");
+  const defendersAlive = alive("defenders");
+  if (!attackersAlive || !defendersAlive) endRound(r, attackersAlive ? "attackers" : "defenders");
+}
+
 function getTeamCounts(r: Room): { attackers: number; defenders: number } {
   let attackers = 0, defenders = 0;
   for (const p of r.players.values()) {
+    if (p.disconnectedAt) continue; // ghosts don't take a team slot
     if (p.team === "attackers") attackers++;
     else defenders++;
   }
@@ -248,7 +281,7 @@ function broadcastRoomList(): void {
 }
 
 function updateRoomPlayers(room: Room): void {
-  const players = Array.from(room.players.values()).map(createPlayerInfo);
+  const players = connectedPlayers(room).map(createPlayerInfo);
   broadcastToRoom(room.roomCode, { type: "player_list", players } as any);
 }
 
@@ -304,6 +337,23 @@ function broadcastRoundState(room: Room): void {
   } as any);
 }
 
+/** Most credits a player can hold, matching the client economy (systems/economy.ts). */
+const MAX_CREDITS = 16000;
+
+function addCredits(p: RoomPlayer, amount: number): void {
+  p.credits = Math.min(MAX_CREDITS, Math.max(0, p.credits + amount));
+}
+
+function broadcastScore(room: Room, p: RoomPlayer): void {
+  broadcastToRoom(room.roomCode, {
+    type: "score_update",
+    playerId: p.id,
+    kills: p.kills,
+    deaths: p.deaths,
+    credits: p.credits,
+  } as any);
+}
+
 /** Ends the current round exactly once and schedules the move to the next round. */
 function endRound(room: Room, winner: TeamId): void {
   if (room.roundEnded || room.status !== "in_progress") return;
@@ -311,6 +361,12 @@ function endRound(room: Room, winner: TeamId): void {
   room.teamScores[winner]++;
   room.roundState = "ending";
   room.roundTimer = ROUND_END_DELAY;
+  // Round income, like the single-player economy: the winners earn more than the losers.
+  for (const p of room.players.values()) {
+    if (p.disconnectedAt) continue;
+    addCredits(p, p.team === winner ? GAME.WIN_REWARD : GAME.LOSS_REWARD);
+    broadcastScore(room, p);
+  }
   broadcastRoundState(room);
 }
 
@@ -329,6 +385,8 @@ function spawnPlayersForRound(room: Room): void {
     p.health = 100;
     p.alive = true;
     p.deathTime = null;
+    p.reloadEndsAt = null;
+    p.fireHeld = false;
     if (!survived) {
       // Players who died lose their purchases, like in round-based shooters.
       p.armor = 0;
@@ -437,6 +495,7 @@ io.on("connection", (socket: Socket) => {
         case "start_match": handleStartMatch(socket); break;
         case "player_input": handlePlayerInput(socket, message as unknown as C2SPlayerInput); break;
         case "purchase": handlePurchase(socket, message as unknown as C2SPurchase); break;
+        case "chat": handleChat(socket, message as unknown as C2SChat); break;
         default:
           sendToSocket(socket.id, { type: "error", message: "Unknown message type" } as any);
       }
@@ -450,37 +509,37 @@ io.on("connection", (socket: Socket) => {
     const roomCode = socketToRoom.get(socket.id);
     if (roomCode) {
       const room = rooms.get(roomCode);
-      if (room) {
-        const playerId = socketToPlayerId.get(socket.id);
-        if (playerId) {
-          const p = room.players.get(playerId);
-          if (p) {
-            p.disconnectedAt = Date.now();
-            p.alive = false;
-          }
-          socketToPlayerId.delete(socket.id);
+      const playerId = socketToPlayerId.get(socket.id);
+      if (room && playerId) {
+        const p = room.players.get(playerId);
+        if (p && room.status === "waiting") {
+          // Nothing to come back to in a lobby: free the slot at once.
+          room.players.delete(playerId);
+        } else if (p) {
+          // Mid-match the entry stays briefly (sweepRooms drops it after DISCONNECTED_PLAYER_TTL_MS),
+          // but it no longer counts for capacity, teams or the host role.
+          p.disconnectedAt = Date.now();
+          p.alive = false;
         }
         broadcastToRoom(room.roomCode, { type: "player_left", playerId } as any);
+        migrateHost(room, playerId);
+        checkElimination(room);
 
-        if (room.hostId === playerId && room.status === "waiting") {
-          const remaining = Array.from(room.players.values()).find(p => p.id !== playerId && !p.disconnectedAt);
-          if (remaining) {
-            room.hostId = remaining.id;
-            broadcastToRoom(room.roomCode, { type: "host_changed", newHostId: remaining.id } as any);
-          }
-        }
-
-        const activePlayers = Array.from(room.players.values()).filter(p => !p.disconnectedAt);
-        if (activePlayers.length === 0) {
+        if (connectedPlayers(room).length === 0) {
           setTimeout(() => {
             const r = rooms.get(roomCode);
-            if (r && Array.from(r.players.values()).every(p => p.disconnectedAt)) {
+            if (r && connectedPlayers(r).length === 0) {
               rooms.delete(roomCode);
               broadcastToRoom(roomCode, { type: "room_closed", reason: "empty" } as any);
+              broadcastRoomList();
             }
           }, EMPTY_ROOM_GRACE_MS);
+        } else {
+          updateRoomPlayers(room);
         }
+        broadcastRoomList();
       }
+      socketToPlayerId.delete(socket.id);
       socketToRoom.delete(socket.id);
     }
     console.log(`[server] client disconnected: ${socket.id}`);
@@ -551,6 +610,8 @@ function handleCreateRoom(socket: Socket, data: C2SCreateRoom): void {
     deathTime: null,
     owned: new Set<WeaponId>(["pistol", "knife"]),
     weaponAmmo: {},
+    reloadEndsAt: null,
+    fireHeld: false,
   };
   room.players.set(playerId, player);
 
@@ -590,7 +651,7 @@ function handleJoinRoom(socket: Socket, data: C2SJoinRoom): void {
     return;
   }
 
-  if (room.players.size >= room.maxPlayers) {
+  if (connectedPlayers(room).length >= room.maxPlayers) {
     sendToSocket(socket.id, { type: "error", message: "Room is full" } as any);
     return;
   }
@@ -619,6 +680,8 @@ function handleJoinRoom(socket: Socket, data: C2SJoinRoom): void {
     deathTime: null,
     owned: new Set<WeaponId>(["pistol", "knife"]),
     weaponAmmo: {},
+    reloadEndsAt: null,
+    fireHeld: false,
   };
   room.players.set(playerId, player);
   room.lastActivity = Date.now();
@@ -637,9 +700,29 @@ function handleJoinRoom(socket: Socket, data: C2SJoinRoom): void {
     players: Array.from(room.players.values()).map(createPlayerInfo),
     hostId: room.hostId,
   } as any);
+  // Everyone already in the room hears about the newcomer.
+  socket.to(data.roomCode).emit("message", { type: "player_joined", player: createPlayerInfo(player) });
 
   updateRoomPlayers(room);
   broadcastRoomList();
+}
+
+function handleChat(socket: Socket, data: C2SChat): void {
+  const roomCode = socketToRoom.get(socket.id);
+  const playerId = socketToPlayerId.get(socket.id);
+  const room = roomCode ? rooms.get(roomCode) : undefined;
+  const p = room && playerId ? room.players.get(playerId) : undefined;
+  if (!room || !p) return;
+  const raw = (data as { message?: unknown }).message;
+  if (typeof raw !== "string") {
+    sendToSocket(socket.id, { type: "error", message: "Invalid chat message" } as any);
+    return;
+  }
+  // Same cleanup as player names: no control characters, bounded length.
+  const message = raw.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, MAX_CHAT_LENGTH);
+  if (!message) return;
+  room.lastActivity = Date.now();
+  broadcastToRoom(room.roomCode, { type: "chat", playerId: p.id, playerName: p.name, message } as any);
 }
 
 function handleLeaveRoom(socket: Socket): void {
@@ -651,17 +734,11 @@ function handleLeaveRoom(socket: Socket): void {
   if (room && playerId) {
     room.players.delete(playerId);
     broadcastToRoom(roomCode, { type: "player_left", playerId } as any);
-
-    if (room.hostId === playerId && room.status === "waiting") {
-      const remaining = Array.from(room.players.values())[0];
-      if (remaining) {
-        room.hostId = remaining.id;
-        broadcastToRoom(roomCode, { type: "host_changed", newHostId: remaining.id } as any);
-      }
-    }
+    migrateHost(room, playerId);
+    checkElimination(room);
 
     // An empty room is useless in every state, including a match in progress.
-    if (room.players.size === 0) {
+    if (connectedPlayers(room).length === 0) {
       rooms.delete(roomCode);
     } else {
       updateRoomPlayers(room);
@@ -788,12 +865,18 @@ function handlePlayerInput(socket: Socket, data: C2SPlayerInput): void {
     updates: { position: { ...p.position }, rotation: p.rotation },
   } as any);
 
-  if (data.fire && live) {
+  finishReloadIfDue(room, p, now);
+
+  // Semi-automatic weapons fire once per trigger press, however long it is held.
+  const firing = data.fire === true;
+  const shoots = triggerFires(WEAPONS[p.weapon].automatic, firing, p.fireHeld);
+  p.fireHeld = firing;
+  if (shoots && live) {
     handlePlayerFire(room, p, data.yaw, pitch);
   }
 
   if (data.reload && live) {
-    handlePlayerReload(room, p);
+    startPlayerReload(p, now);
   }
 
   // Only weapons the player owns can be equipped, and switching never refills ammo.
@@ -811,6 +894,7 @@ function handlePlayerInput(socket: Socket, data: C2SPlayerInput): void {
 function handlePlayerFire(room: Room, shooter: RoomPlayer, yaw: number, pitch: number): void {
   const spec = WEAPONS[shooter.weapon];
   const now = Date.now();
+  if (shooter.reloadEndsAt !== null) return; // no shooting mid-reload
   const lastShot = (shooter as any)._lastShotTime || 0;
   if (now - lastShot < spec.interval * 1000) return;
   (shooter as any)._lastShotTime = now;
@@ -852,6 +936,7 @@ function handlePlayerFire(room: Room, shooter: RoomPlayer, yaw: number, pitch: n
       hitTarget.deathTime = Date.now();
       shooter.kills++;
       hitTarget.deaths++;
+      addCredits(shooter, GAME.KILL_REWARD);
       broadcastToRoom(room.roomCode, {
         type: "player_died",
         victimId: hitTarget.id,
@@ -859,19 +944,11 @@ function handlePlayerFire(room: Room, shooter: RoomPlayer, yaw: number, pitch: n
         weapon: shooter.weapon,
         headshot,
       } as any);
-      broadcastToRoom(room.roomCode, {
-        type: "score_update",
-        playerId: shooter.id,
-        kills: shooter.kills,
-        deaths: shooter.deaths,
-        credits: shooter.credits,
-      } as any);
+      // Both scoreboards change now: the killer's kills and credits, the victim's deaths.
+      broadcastScore(room, shooter);
+      broadcastScore(room, hitTarget);
 
-      const aliveAttackers = Array.from(room.players.values()).filter(p => p.team === "attackers" && p.alive).length;
-      const aliveDefenders = Array.from(room.players.values()).filter(p => p.team === "defenders" && p.alive).length;
-      if (room.roundState === "active" && (aliveAttackers === 0 || aliveDefenders === 0)) {
-        endRound(room, aliveAttackers === 0 ? "defenders" : "attackers");
-      }
+      checkElimination(room);
     }
 
     broadcastToRoom(room.roomCode, {
@@ -894,6 +971,19 @@ function handlePlayerFire(room: Room, shooter: RoomPlayer, yaw: number, pitch: n
       ammo: shooter.ammo,
     } as any);
   }
+}
+
+/** Starts a timed reload; the magazine is only refilled when it finishes (see finishReloadIfDue). */
+function startPlayerReload(player: RoomPlayer, now: number): void {
+  const spec = WEAPONS[player.weapon];
+  if (player.reloadEndsAt !== null || player.ammo >= spec.magazine || player.reserve <= 0) return;
+  player.reloadEndsAt = now + spec.reload * 1000;
+}
+
+function finishReloadIfDue(room: Room, player: RoomPlayer, now: number): void {
+  if (player.reloadEndsAt === null || now < player.reloadEndsAt) return;
+  player.reloadEndsAt = null;
+  handlePlayerReload(room, player);
 }
 
 function handlePlayerReload(room: Room, player: RoomPlayer): void {
@@ -983,6 +1073,12 @@ function handlePurchase(socket: Socket, data: C2SPurchase): void {
 function sweepRooms(now: number): void {
   let removed = false;
   for (const [code, room] of rooms) {
+    // Drop players who disconnected mid-match and never came back.
+    let dropped = false;
+    for (const [id, p] of room.players) {
+      if (p.disconnectedAt && now - p.disconnectedAt > DISCONNECTED_PLAYER_TTL_MS) { room.players.delete(id); dropped = true; }
+    }
+    if (dropped && room.players.size > 0) updateRoomPlayers(room);
     const connected = Array.from(room.players.values()).some((p) => !p.disconnectedAt);
     const idleFor = now - room.lastActivity;
     if (room.players.size === 0 || (!connected && idleFor > EMPTY_ROOM_GRACE_MS) || idleFor > ROOM_IDLE_TTL_MS) {
