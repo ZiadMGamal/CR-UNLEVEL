@@ -21,6 +21,7 @@ import { eyePosition, viewDirection, SPAWN_CLEARANCE } from "./systems/aim";
 import { shouldAdvanceSimulation, type GameMode } from "./systems/simulation";
 import { networkClient } from "./net/client";
 import { removeAndDispose } from "./systems/disposal";
+import { BOT_ROLE_LABELS, fallbackWeaponShape, killfeedEntry, renderKillfeedItem } from "./ui/hud";
 import { NET_TICK_RATE, type S2CPlayerInfo } from "@/shared/types";
 
 /** Weapons with a model file in public/assets/weapons/<id>/model.glb (see CREDITS.md). */
@@ -520,10 +521,11 @@ class Game {
 
   private makeFallbackWeapon(id: WeaponId): THREE.Group {
     const group = new THREE.Group();
-    const mat = new THREE.MeshStandardMaterial({ color: id === "rifle" ? 0x364644 : 0x596044, roughness: 0.55, metalness: 0.35 });
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.13, id === "rifle" ? 0.75 : 1.0), mat);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.45, 8), mat);
-    barrel.rotation.x = Math.PI / 2; barrel.position.z = -0.55; group.add(body, barrel);
+    const shape = fallbackWeaponShape(id);
+    const mat = new THREE.MeshStandardMaterial({ color: shape.color, roughness: 0.55, metalness: 0.35 });
+    const body = new THREE.Mesh(new THREE.BoxGeometry(...shape.body), mat);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, shape.barrelLength, 8), mat);
+    barrel.rotation.x = Math.PI / 2; barrel.position.z = shape.barrelZ; group.add(body, barrel);
     group.visible = id === this.currentWeapon;
     return group;
   }
@@ -888,12 +890,13 @@ class Game {
     }
   }
 
-private onBotKilled(botId: number): void {
+  private onBotKilled(botId: number): void {
     this.kills++;
     this.economy.rewardKill("attackers");
 
-    const item = document.createElement("div");
-    item.innerHTML = `<b>أنت</b> › 특수 요원 <span>+$${GAME.KILL_REWARD}</span>`;
+    const bot = this.botManager.getBots().find((b) => b.id === botId);
+    const victim = bot ? BOT_ROLE_LABELS[bot.role] : BOT_ROLE_LABELS.entry;
+    const item = renderKillfeedItem(document, killfeedEntry(victim, GAME.KILL_REWARD));
     $("killfeed").prepend(item);
     while ($("killfeed").children.length > 4) $("killfeed").lastElementChild?.remove();
     setTimeout(() => item.remove(), 4200);
@@ -937,8 +940,7 @@ private onBotKilled(botId: number): void {
 
   private onEnemyKilled(enemy: Enemy, headshot: boolean): void {
     const role = enemy.role === "heavy" ? "ثقيل" : enemy.role === "rusher" ? "مهاجم" : "مقاتل";
-    const item = document.createElement("div");
-    item.innerHTML = `<b>أنت</b> ${headshot ? "◈" : "›"} ${role} <span>+$${GAME.KILL_REWARD}</span>`;
+    const item = renderKillfeedItem(document, killfeedEntry(role, GAME.KILL_REWARD, headshot));
     $("killfeed").prepend(item);
     while ($("killfeed").children.length > 4) $("killfeed").lastElementChild?.remove();
     setTimeout(() => item.remove(), 4200);

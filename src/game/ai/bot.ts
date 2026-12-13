@@ -163,6 +163,7 @@ export class BotController {
   get positionVec(): THREE.Vector3 { return this.position; }
   get botState(): BotState { return this._state; }
   get team(): TeamId { return this.config.team; }
+  get role(): BotConfig["role"] { return this.config.role; }
   get hpValue(): number { return this.hp; }
 
   private setState(next: BotState): void {
