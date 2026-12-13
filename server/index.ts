@@ -683,19 +683,28 @@ function handlePlayerInput(socket: Socket, data: C2SPlayerInput): void {
   const p = room.players.get(playerId);
   if (!p || !p.alive) return;
 
+  // Every numeric field must be a real, finite number before it can touch player state:
+  // NaN slips past every "> limit" comparison and would poison the position.
+  const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+  if (!isNum(data.moveX) || !isNum(data.moveZ) || !isNum(data.yaw) || !isNum(data.pitch)) {
+    sendToSocket(socket.id, { type: "error", message: "Invalid input" } as any);
+    return;
+  }
+  const pitch = Math.max(-1.45, Math.min(1.45, data.pitch));
+
   const now = Date.now();
   room.lastActivity = now;
   const dt = (now - p.lastInputTime) / 1000;
   p.lastInputTime = now;
 
   const speed = Math.abs(data.moveX) + Math.abs(data.moveZ);
-  if (speed > 1.5) {
+  if (!(speed <= 1.5) || !(Math.abs(data.moveX) <= 1) || !(Math.abs(data.moveZ) <= 1)) {
     sendToSocket(socket.id, { type: "error", message: "Invalid movement" } as any);
     return;
   }
 
   const moveDist = SERVER_MOVE_SPEED * dt * speed;
-  if (moveDist > MAX_POSITION_DELTA) {
+  if (!(moveDist <= MAX_POSITION_DELTA)) {
     sendToSocket(socket.id, { type: "error", message: "Movement too fast" } as any);
     return;
   }
@@ -715,7 +724,7 @@ function handlePlayerInput(socket: Socket, data: C2SPlayerInput): void {
   } as any);
 
   if (data.fire) {
-    handlePlayerFire(room, p, data.yaw, data.pitch);
+    handlePlayerFire(room, p, data.yaw, pitch);
   }
 
   if (data.reload) {
