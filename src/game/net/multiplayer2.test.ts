@@ -73,6 +73,14 @@ class TestClient {
     });
   }
 
+  /** Waits for a round_state broadcast with the given state, skipping earlier states. */
+  async waitForRoundState(state: string): Promise<any> {
+    for (;;) {
+      const msg = await this.waitFor("round_state");
+      if (msg.state === state) return msg;
+    }
+  }
+
   waitForRoster(size: number): Promise<any> {
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
@@ -163,6 +171,10 @@ describe("SANDLINE multiplayer combat, respawn and weapons", () => {
 
   beforeAll(async () => {
     process.env.PORT = String(port);
+    // Short round phases so the tests can reach live combat quickly.
+    process.env.SANDLINE_BUY_SECONDS = "0.3";
+    process.env.SANDLINE_FREEZE_SECONDS = "0.2";
+    process.env.SANDLINE_ROUND_END_SECONDS = "0.5";
     serverRef = await import("../../../server/index.ts");
     await new Promise((r) => setTimeout(r, 250));
     a = new TestClient(`http://localhost:${port}`);
@@ -203,13 +215,17 @@ describe("SANDLINE multiplayer combat, respawn and weapons", () => {
     expect(sniperB.weapon).toBe("sniper");
   });
 
-  it("combat: authoritative sniper hit kills the target, who then respawns; aiming away misses", async () => {
+  it("combat: authoritative sniper hit kills the target, ends the round, and both respawn for round 2; aiming away misses", async () => {
     await startMatchInRoom("Combat Room", "Alpha", "Beta");
 
     // Equip the sniper (one body shot deals 110 damage, enough to kill from full health).
     a.emit({ type: "player_input", moveX: 0, moveZ: 0, yaw: 0, pitch: 0, fire: false, aim: false, reload: false, switchWeapon: "sniper", jump: false, timestamp: Date.now() });
     await a.waitFor("weapon_switched");
     await b.waitFor("weapon_switched");
+
+    // Shots only count once the round is live.
+    await a.waitForRoundState("active");
+    await b.waitForRoundState("active");
 
     // Alpha aims at Beta (spawns: attackers [-17,-13], defenders [16,-12]) and fires.
     // Fire direction for yaw=-PI/2 is approx (+X, 0, 0), which points at Beta.
@@ -242,11 +258,19 @@ describe("SANDLINE multiplayer combat, respawn and weapons", () => {
     expect(scoreA.kills).toBeGreaterThanOrEqual(1);
     await b.waitFor("score_update");
 
-    // The victim respawns after RESPAWN_DELAY and both clients are notified.
-    const respawnedA = await a.waitFor("player_respawned");
-    expect(respawnedA.playerId).toBe(b.socket.id);
-    const respawnedB = await b.waitFor("player_respawned");
-    expect(respawnedB.playerId).toBe(b.socket.id);
+    // Eliminating the only defender ends the round for the attackers.
+    const endingA = await a.waitForRoundState("ending");
+    expect(endingA.teamScores.attackers).toBe(1);
+    await b.waitForRoundState("ending");
+
+    // Round 2 starts: the victim is spawned again and both clients are notified.
+    const nextRound = await a.waitForRoundState("buy");
+    expect(nextRound.round).toBe(2);
+    let spawned = await a.waitFor("player_spawned");
+    while (spawned.playerId !== b.socket.id) spawned = await a.waitFor("player_spawned");
+    expect(spawned.health).toBe(100);
+    await a.waitForRoundState("active");
+    await b.waitForRoundState("active");
 
     // Negative: aiming away from a live target produces a miss.
     a.emit({

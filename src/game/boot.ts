@@ -315,6 +315,11 @@ class Game {
         this.roundManager["round"] = round;
         this.roundManager["roundTimer"] = roundTimeLeft;
       };
+      networkClient.onMatchOver = (winner, teamScores) => {
+        // The server decides when a multiplayer match is over; show the end screen for our team.
+        const mine = this.myTeam ?? "attackers";
+        this.endMatch(winner === mine, teamScores[mine]);
+      };
       networkClient.onWeaponSwitched = (playerId, weapon) => {
         if (playerId === this.myPlayerId) {
           this.currentWeapon = weapon;
@@ -568,17 +573,17 @@ class Game {
     this.updateBuyUI();
   }
 
-  private endMatch(): void {
+  private endMatch(victoryOverride?: boolean, roundsWonOverride?: number): void {
     if (document.pointerLockElement) document.exitPointerLock();
     if (this.botManager) this.botManager.dispose();
-    const victory = this.roundManager.scores.attackers > this.roundManager.scores.defenders;
+    const victory = victoryOverride ?? this.roundManager.scores.attackers > this.roundManager.scores.defenders;
     this.setMode(victory ? "victory" : "gameover");
     $("end-title").textContent = victory ? "تم تأمين المجمع" : "فشلت العملية";
     $("end-subtitle").textContent = victory ? "أداء تكتيكي ممتاز. خط الرمل تحت السيطرة." : "الخصم حسم المواجهة. أعد تنظيم معداتك وحاول مجددًا.";
     $("end-badge").textContent = victory ? "MISSION COMPLETE" : "MISSION FAILED";
     $("stat-kills").textContent = String(this.kills);
     $("stat-accuracy").textContent = `${this.shots ? Math.round(this.hits / this.shots * 100) : 0}%`;
-    $("stat-rounds").textContent = String(this.roundManager.scores.attackers);
+    $("stat-rounds").textContent = String(roundsWonOverride ?? this.roundManager.scores.attackers);
     if (this.kills > highScore.get()) highScore.set(this.kills);
     this.audio.sfx(victory ? "win" : "lose");
   }
