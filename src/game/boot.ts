@@ -13,7 +13,7 @@ import { EconomyManager } from "./systems/economy";
 import { TeamManager } from "./systems/team";
 import { WeaponSystem } from "./systems/weapons";
 import { applyDamage, type HitRegion, type DamageConfig } from "./systems/damage";
-import { initPhysics, createPlayerCapsule, createPlayerCapsuleAsync, getPlayerPosition, setPlayerPosition, movePlayer, jumpPlayer, isPlayerGrounded, raycast, stepPhysics, addStaticWorldColliders, disposePhysics } from "./systems/collision";
+import { initPhysics, createPlayerCapsule, createPlayerCapsuleAsync, getPlayerPosition, setPlayerPosition, movePlayer, jumpPlayer, isPlayerGrounded, raycast, stepPhysics, addStaticWorldColliders, disposePhysics, getPhysicsGeneration } from "./systems/collision";
 import { BotManager } from "./ai/bot";
 import { networkClient } from "./net/client";
 import type { S2CPlayerInfo } from "@/shared/types";
@@ -1057,8 +1057,12 @@ export async function startGame(canvas: HTMLCanvasElement, multiplayer?: { serve
   stopGame();
   window.__GAME_READY__ = false;
   window.__ASSETS_READY__ = false;
-  activeGame = new Game(canvas, multiplayer);
-  await initPhysics({ x: 0, y: -GAME.GRAVITY, z: 0 });
+  const game = new Game(canvas, multiplayer);
+  activeGame = game;
+  const gen = getPhysicsGeneration();
+  const ready = await initPhysics({ x: 0, y: -GAME.GRAVITY, z: 0 });
+  // A stopGame()/startGame() happened while WASM was loading: this session is stale.
+  if (!ready || activeGame !== game || gen !== getPhysicsGeneration()) return;
   addStaticWorldColliders(MAP_BLOCKS, GAME.MAP_X, GAME.MAP_Z);
   await createPlayerCapsuleAsync({ x: 0, y: GAME.PLAYER_HEIGHT, z: 13.5 }, GAME.PLAYER_RADIUS, GAME.PLAYER_HEIGHT);
 }
