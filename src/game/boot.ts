@@ -20,6 +20,9 @@ import { BotManager } from "./ai/bot";
 import { networkClient } from "./net/client";
 import type { S2CPlayerInfo } from "@/shared/types";
 
+/** Weapons with a model file in public/assets/weapons/<id>/model.glb (see CREDITS.md). */
+const SHIPPED_WEAPON_MODELS: ReadonlySet<WeaponId> = new Set<WeaponId>(["rifle", "sniper"]);
+
 type Mode = "title" | "playing" | "paused" | "buy" | "victory" | "gameover" | "roundSummary";
 
 const ARMOR_COST = 650;
@@ -465,7 +468,21 @@ class Game {
   private weaponModels: Map<WeaponId, THREE.Group> = new Map();
 
   private async loadWeapons(): Promise<void> {
-    await Promise.all((["pistol", "rifle", "sniper"] as WeaponId[]).map(async (id) => {
+    const all: WeaponId[] = ["pistol", "rifle", "sniper"];
+    const markLoaded = () => {
+      this.loadedAssets++;
+      if (this.loadedAssets === all.length) window.__ASSETS_READY__ = true;
+    };
+    // Only fetch the models that ship in public/assets/weapons; the rest are built locally,
+    // so a missing file never shows up as a 404 in the console.
+    for (const id of all) {
+      if (SHIPPED_WEAPON_MODELS.has(id)) continue;
+      const local = this.makeFallbackWeapon(id);
+      this.weaponModels.set(id, local);
+      this.weaponRig.add(local);
+      markLoaded();
+    }
+    await Promise.all(all.filter((id) => SHIPPED_WEAPON_MODELS.has(id)).map(async (id) => {
       try {
         const url = new URL(`assets/weapons/${id}/model.glb`, document.baseURI).href;
         const gltf = await new GLTFLoader().loadAsync(url);
@@ -484,15 +501,13 @@ class Game {
         this.weaponModels.set(id, placement);
         this.weaponRig.add(placement);
         this.weaponSystem.getWeapon(id);
-        this.loadedAssets++;
-        if (this.loadedAssets === 3) window.__ASSETS_READY__ = true;
+        markLoaded();
       } catch (error) {
         console.warn(`Weapon asset ${id} unavailable; using local fallback`, error);
         const fallback = this.makeFallbackWeapon(id);
         this.weaponModels.set(id, fallback);
         this.weaponRig.add(fallback);
-        this.loadedAssets++;
-        if (this.loadedAssets === 3) window.__ASSETS_READY__ = true;
+        markLoaded();
       }
     }));
   }
