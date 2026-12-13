@@ -873,13 +873,15 @@ class Game {
     this.updateUI();
   }
 
+  private readonly botFireEye = new THREE.Vector3();
+
   private onBotFire(botId: number, from: THREE.Vector3, to: THREE.Vector3, hit: boolean, weapon: WeaponSpec): void {
     this.effects.tracer(from, to, true);
     this.audio.enemyShot();
     if (!hit) return; // the bot's accuracy roll missed
     const playerPos = getPlayerPosition();
     if (!playerPos) return;
-    const eye = new THREE.Vector3(playerPos.x, playerPos.y + GAME.PLAYER_EYE_HEIGHT, playerPos.z);
+    const eye = eyePosition(this.botFireEye, playerPos);
     if (from.distanceTo(eye) > weapon.range) return; // the bot's weapon range, not the player's
     if (this.world.lineOfSight(from, eye, this.raycaster)) {
       this.damagePlayer(weapon.damage);
@@ -1093,7 +1095,6 @@ private onBotKilled(botId: number): void {
       }
     }
 
-    this.updateCamera(dt);
     this.updateUI();
   }
 
@@ -1108,13 +1109,15 @@ private onBotKilled(botId: number): void {
 
     const spec = WEAPONS[this.currentWeapon];
     const targetFov = this.aiming ? spec.fov : 75;
-    this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 12));
+    // Exponential smoothing gives the same feel at 60, 120 or 144 Hz.
+    const smoothing = 1 - Math.exp(-12 * dt);
+    this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, smoothing);
     this.camera.updateProjectionMatrix();
 
     const aimX = this.aiming ? 0.0 : 0.30;
     const aimY = this.aiming ? -0.235 : -0.31;
-    this.weaponRig.position.x = THREE.MathUtils.lerp(this.weaponRig.position.x, aimX + Math.sin(this.bob * 0.5) * 0.006, dt * 12);
-    this.weaponRig.position.y = THREE.MathUtils.lerp(this.weaponRig.position.y, aimY - Math.abs(Math.sin(this.bob)) * 0.008, dt * 12);
+    this.weaponRig.position.x = THREE.MathUtils.lerp(this.weaponRig.position.x, aimX + Math.sin(this.bob * 0.5) * 0.006, smoothing);
+    this.weaponRig.position.y = THREE.MathUtils.lerp(this.weaponRig.position.y, aimY - Math.abs(Math.sin(this.bob)) * 0.008, smoothing);
     this.weaponRig.position.z = -0.67 + this.weaponKick * 0.075;
     this.weaponRig.rotation.x = -this.weaponKick * 0.055;
     $("scope").classList.toggle("active", this.aiming && this.currentWeapon === "sniper" && this.mode === "playing");
@@ -1126,7 +1129,7 @@ private onBotKilled(botId: number): void {
     const now = performance.now();
     const dt = Math.min(0.05, (now - this.lastFrame) / 1000);
     this.lastFrame = now;
-    if (this.mode !== "title") this.updateCamera(dt);
+    this.updateCamera(dt); // once per rendered frame (it used to run in update() as well)
     this.renderer.render(this.scene, this.camera);
     this.fpsTime += dt;
     this.fpsFrames++;
