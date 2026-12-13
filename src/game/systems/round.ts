@@ -236,6 +236,26 @@ export class RoundManager {
     }
   }
 
+  /**
+   * Multiplayer: the server owns the round. Adopt its state, round number, clock and scores
+   * (firing onChange when the state changes) instead of running the local timers.
+   */
+  syncFromServer(state: RoundState, round: number, timeLeft: number, scores: { attackers: number; defenders: number }): void {
+    this.round = round;
+    this.attackerScore = scores.attackers;
+    this.defenderScore = scores.defenders;
+    this.roundTimer = Math.max(0, timeLeft);
+    this.buyTimer = state === "buy" ? Math.max(0, timeLeft) : 0;
+    this.roundEnded = state === "ending" || state === "matchOver";
+    this.transition(state);
+  }
+
+  /** Multiplayer: count the displayed clock down between server updates without changing state. */
+  advanceClock(dt: number): void {
+    this.roundTimer = Math.max(0, this.roundTimer - dt);
+    this.buyTimer = Math.max(0, this.buyTimer - dt);
+  }
+
   forceMatchOver(): void {
     this.transition("matchOver");
   }

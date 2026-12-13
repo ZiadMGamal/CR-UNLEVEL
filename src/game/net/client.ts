@@ -93,6 +93,9 @@ export class NetworkClient {
   private handleServerMessage(msg: any): void {
     switch (msg.type) {
       case "room_created":
+        // The host is in the room too: remember who we are, like for room_joined.
+        this.playerId = msg.playerId;
+        this.roomCode = msg.roomCode;
         this.onRoomCreated?.(msg.roomCode, msg.roomName, msg.playerId, msg.playerName, msg.team);
         break;
       case "room_joined":

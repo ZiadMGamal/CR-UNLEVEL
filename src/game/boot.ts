@@ -91,6 +91,9 @@ class Game {
   private roomCode: string | null = null;
   private readonly remotePlayers = new Map<string, RemotePlayerData>();
   private inputSendTimer = 0;
+  private hostId: string | null = null;
+  private lobbyPlayers: S2CPlayerInfo[] = [];
+  private reloadRequested = false;
 
   // Game state
   private mode: Mode = "title";
@@ -213,6 +216,8 @@ class Game {
         this.myPlayerId = playerId;
         this.myTeam = team;
         this.roomCode = roomCode;
+        this.hostId = playerId;
+        this.updateLobbyUI();
       };
       networkClient.onRoomJoined = (roomCode, roomName, playerId, playerName, team, players, hostId) => {
         console.log("[NET] onRoomJoined", roomCode);
@@ -220,9 +225,27 @@ class Game {
         this.myPlayerId = playerId;
         this.myTeam = team;
         this.roomCode = roomCode;
+        this.hostId = hostId;
+        this.lobbyPlayers = players;
         for (const p of players) {
           if (p.id !== playerId) this.spawnRemotePlayer(p);
         }
+        this.updateLobbyUI();
+      };
+      networkClient.onPlayerList = (players) => {
+        this.lobbyPlayers = players;
+        this.updateLobbyUI();
+      };
+      networkClient.onHostChanged = (newHostId) => {
+        this.hostId = newHostId;
+        this.updateLobbyUI();
+      };
+      networkClient.onReloaded = (playerId, ammo, reserve) => {
+        if (playerId !== this.myPlayerId) return;
+        const current = this.weaponSystem.getCurrentAmmo();
+        current.magazine = ammo;
+        current.reserve = reserve;
+        this.updateUI();
       };
       networkClient.onPlayerJoined = (player) => {
         if (player.id !== this.myPlayerId) this.spawnRemotePlayer(player);
@@ -246,14 +269,17 @@ class Game {
         if (updates.alive !== undefined) rp.alive = updates.alive;
       };
       networkClient.onMatchStart = (roundState, round, roundTimeLeft, teamScores, players) => {
-        this.roundManager["round"] = round;
-        this.roundManager["roundTimer"] = roundTimeLeft;
+        this.weaponSystem.resetMatch();
+        this.kills = 0; this.deaths = 0; this.shots = 0; this.hits = 0;
         for (const p of players) {
           if (p.id === this.myPlayerId) {
             this.myTeam = p.team;
             this.health = p.health;
             this.armor = p.armor;
             this.currentWeapon = p.weapon;
+            // Start where the server put us, not at the single-player spawn.
+            setPlayerPosition(p.position.x, p.position.y, p.position.z);
+            this.playerPos.set(p.position.x, p.position.y, p.position.z);
           }
           if (p.id !== this.myPlayerId) {
             const rp = this.remotePlayers.get(p.id);
@@ -269,6 +295,7 @@ class Game {
           }
         }
         this.setMode("playing");
+        this.roundManager.syncFromServer(roundState, round, roundTimeLeft, teamScores);
         this.requestLock();
       };
       networkClient.onPlayerSpawned = (playerId, position, team, health, armor, weapon) => {
@@ -312,8 +339,7 @@ class Game {
         }
       };
       networkClient.onRoundState = (state, round, roundTimeLeft, teamScores) => {
-        this.roundManager["round"] = round;
-        this.roundManager["roundTimer"] = roundTimeLeft;
+        this.roundManager.syncFromServer(state, round, roundTimeLeft, teamScores);
       };
       networkClient.onMatchOver = (winner, teamScores) => {
         // The server decides when a multiplayer match is over; show the end screen for our team.
@@ -322,6 +348,9 @@ class Game {
       };
       networkClient.onWeaponSwitched = (playerId, weapon) => {
         if (playerId === this.myPlayerId) {
+          // The server only switches us to weapons we own (e.g. right after a purchase).
+          this.weaponSystem.getWeapon(weapon).owned = true;
+          this.weaponSystem.equip(weapon);
           this.currentWeapon = weapon;
           this.weaponModels.forEach((m, k) => { m.visible = k === weapon; });
         } else {
@@ -484,6 +513,12 @@ class Game {
   }
 
   private onRoundStateChanged(state: RoundState): void {
+    if (this.networkMode) {
+      // The server runs the round: only show the matching screen, no bots or local resets.
+      if (state === "buy") this.openBuy();
+      else if (state === "freeze" || state === "active") { if (this.mode === "buy") this.setMode("playing"); }
+      return;
+    }
     if (state === "buy") this.openBuy();
     else if (state === "freeze") this.prepareRound();
     else if (state === "active") {
@@ -508,6 +543,7 @@ class Game {
   }
 
   private beginMatch(): void {
+    if (this.networkMode) { this.networkLobbyAction(); return; }
     this.health = 100; this.armor = 0; this.hasHelmet = false;
     this.kills = 0; this.deaths = 0; this.shots = 0; this.hits = 0;
     this.credits = GAME.START_CREDITS;
@@ -521,7 +557,32 @@ class Game {
     this.roundManager.startRound();
   }
 
+  /** Multiplayer title screen button: toggle ready, or (host, everyone ready) start the match. */
+  private networkLobbyAction(): void {
+    if (!networkClient.isInRoom) return;
+    const me = this.lobbyPlayers.find((p) => p.id === this.myPlayerId);
+    const readyCount = this.lobbyPlayers.filter((p) => p.ready).length;
+    if (this.hostId === this.myPlayerId && me?.ready && readyCount >= 2) {
+      networkClient.startMatch();
+      return;
+    }
+    networkClient.setReady(!me?.ready);
+  }
+
+  private updateLobbyUI(): void {
+    if (!this.networkMode) return;
+    const me = this.lobbyPlayers.find((p) => p.id === this.myPlayerId);
+    const readyCount = this.lobbyPlayers.filter((p) => p.ready).length;
+    const isHost = this.hostId !== null && this.hostId === this.myPlayerId;
+    const label = isHost && me?.ready && readyCount >= 2 ? "ابدأ المباراة" : me?.ready ? "إلغاء الجاهزية" : "جاهز";
+    const btn = document.querySelector("#start-btn span");
+    if (btn) btn.textContent = label;
+    const note = document.querySelector(".start-note");
+    if (note) note.textContent = `الغرفة ${this.roomCode ?? "…"} • جاهزون ${readyCount}/${this.lobbyPlayers.length}${isHost ? " • أنت المضيف" : ""}`;
+  }
+
   private beginRound(): void {
+    if (this.networkMode) return; // the server starts rounds on its own clock
     // startRound() moves the RoundManager into "freeze"; prepareRound() does the rest.
     this.roundManager.startRound();
   }
@@ -590,6 +651,11 @@ class Game {
 
   private buy(item: WeaponId | "armor"): void {
     if (this.mode !== "buy") return;
+    if (this.networkMode) {
+      // The server validates the purchase and answers with weapon_switched / score_update.
+      networkClient.purchase(item);
+      return;
+    }
     const team = "attackers" as TeamId;
     if (item === "armor") {
       const result = this.weaponSystem.purchaseEquipment("armor", 650, this.credits);
@@ -782,7 +848,7 @@ private onBotKilled(botId: number): void {
       remote.alive = player.alive;
       return;
     }
-    const defaultPosition = { x: 0, y: GAME.PLAYER_HEIGHT, z: 0 };
+    const defaultPosition = { x: player.position.x, y: player.position.y, z: player.position.z };
     const group = new THREE.Group();
     group.position.set(defaultPosition.x, defaultPosition.y, defaultPosition.z);
     group.rotation.y = 0;
@@ -837,7 +903,7 @@ private onBotKilled(botId: number): void {
       else if (this.mode === "paused") this.resume();
     }
     if (this.mode !== "playing") return;
-    if (this.input.consumeAction("KeyR")) this.reload();
+    if (this.input.consumeAction("KeyR")) { this.reloadRequested = true; this.reload(); }
     if (this.input.consumeAction("Digit1")) this.switchWeapon("rifle");
     if (this.input.consumeAction("Digit2")) this.switchWeapon("sniper");
   }
@@ -853,7 +919,8 @@ private onBotKilled(botId: number): void {
     if (this.hitTimer > 0 && (this.hitTimer -= dt) <= 0) $("hitmarker").classList.remove("active");
     if (this.damageTimer > 0 && (this.damageTimer -= dt) <= 0) $("damage-flash").classList.remove("active");
 
-    this.roundManager.update(dt);
+    if (this.networkMode) this.roundManager.advanceClock(dt);
+    else this.roundManager.update(dt);
 
     if (this.mode === "title") {
       this.titleTime += dt * 0.09;
@@ -927,7 +994,7 @@ private onBotKilled(botId: number): void {
     }
     this.triggerPressed = false;
 
-    if (this.botManager && this.roundManager.stateName === "active") {
+    if (!this.networkMode && this.botManager && this.roundManager.stateName === "active") {
       this.botManager.update(dt, this.playerPos, this.health > 0);
     }
 
@@ -939,11 +1006,12 @@ private onBotKilled(botId: number): void {
         pitch: this.pitch,
         fire: this.triggerHeld || this.triggerPressed,
         aim: this.aiming,
-        reload: this.input.consumeAction("KeyR"),
+        reload: this.reloadRequested,
         switchWeapon: this.currentWeapon,
         jump: this.input.isHeld("Space"),
         timestamp: Date.now(),
       });
+      this.reloadRequested = false;
       for (const rp of this.remotePlayers.values()) {
         rp.interpolatedPosition.x += (rp.position.x - rp.interpolatedPosition.x) * Math.min(1, dt * 10);
         rp.interpolatedPosition.y += (rp.position.y - rp.interpolatedPosition.y) * Math.min(1, dt * 10);

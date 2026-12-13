@@ -38,6 +38,8 @@ const FREEZE_TIME = envNumber("SANDLINE_FREEZE_SECONDS", GAME.FREEZE_SECONDS);
 const ROUND_TIME = envNumber("SANDLINE_ROUND_SECONDS", GAME.ROUND_SECONDS);
 const ROUND_END_DELAY = envNumber("SANDLINE_ROUND_END_SECONDS", 5);
 const MAX_ROUNDS = GAME.MAX_ROUNDS;
+const START_CREDITS = envNumber("SANDLINE_START_CREDITS", GAME.START_CREDITS);
+const MAX_ARMOR = 100;
 /** A room nobody has touched for this long is evicted, whatever its status. */
 const ROOM_IDLE_TTL_MS = envNumber("SANDLINE_ROOM_IDLE_TTL_MS", 30 * 60 * 1000);
 /** A room whose players are all disconnected is evicted after this grace period. */
@@ -77,6 +79,44 @@ interface RoomPlayer {
   disconnectedAt: number | null;
   deathTime: number | null;
   _lastShotTime?: number;
+  /** Weapons this player has bought (or starts with) this life. */
+  owned: Set<WeaponId>;
+  /** Saved magazine/reserve for every owned weapon that is not currently in hand. */
+  weaponAmmo: Partial<Record<WeaponId, { ammo: number; reserve: number }>>;
+}
+
+/** True only for real keys of WEAPONS — never "toString", "__proto__" or other prototype names. */
+function isWeaponId(value: unknown): value is WeaponId {
+  return typeof value === "string" && Object.hasOwn(WEAPONS, value);
+}
+
+/** Gives a player the default loadout: pistol + knife, full ammo, pistol in hand. */
+function resetLoadout(p: RoomPlayer): void {
+  p.owned = new Set<WeaponId>(["pistol", "knife"]);
+  p.weaponAmmo = {};
+  p.weapon = "pistol";
+  p.ammo = WEAPONS.pistol.magazine;
+  p.reserve = WEAPONS.pistol.reserve;
+}
+
+/** Refills every owned weapon (used at the start of a round). */
+function refillAmmo(p: RoomPlayer): void {
+  p.weaponAmmo = {};
+  p.ammo = WEAPONS[p.weapon].magazine;
+  p.reserve = WEAPONS[p.weapon].reserve;
+}
+
+/** Puts an owned weapon in hand, keeping each weapon's remaining ammo. */
+function equipWeapon(p: RoomPlayer, id: WeaponId): boolean {
+  if (!p.owned.has(id)) return false;
+  if (id === p.weapon) return true;
+  p.weaponAmmo[p.weapon] = { ammo: p.ammo, reserve: p.reserve };
+  const saved = p.weaponAmmo[id];
+  p.weapon = id;
+  p.ammo = saved ? saved.ammo : WEAPONS[id].magazine;
+  p.reserve = saved ? saved.reserve : WEAPONS[id].reserve;
+  delete p.weaponAmmo[id];
+  return true;
 }
 
 interface Room {
@@ -195,11 +235,9 @@ function startMatch(room: Room): void {
     p.health = 100;
     p.armor = 0;
     p.alive = true;
-    p.weapon = "pistol";
-    p.ammo = WEAPONS.pistol.magazine;
-    p.reserve = WEAPONS.pistol.reserve;
+    resetLoadout(p);
     p.ready = false;
-    p.credits = 800;
+    p.credits = START_CREDITS;
     p.kills = 0;
     p.deaths = 0;
     delete (p as any)._lastShotTime;
@@ -256,11 +294,10 @@ function spawnPlayersForRound(room: Room): void {
     if (!survived) {
       // Players who died lose their purchases, like in round-based shooters.
       p.armor = 0;
-      p.weapon = "pistol";
+      resetLoadout(p);
+    } else {
+      refillAmmo(p);
     }
-    const spec = WEAPONS[p.weapon];
-    p.ammo = spec.magazine;
-    p.reserve = spec.reserve;
     broadcastToRoom(room.roomCode, {
       type: "player_spawned",
       playerId: p.id,
@@ -445,13 +482,15 @@ function handleCreateRoom(socket: Socket, data: C2SCreateRoom): void {
     weapon: "pistol",
     ammo: WEAPONS.pistol.magazine,
     reserve: WEAPONS.pistol.reserve,
-    credits: 800,
+    credits: START_CREDITS,
     kills: 0,
     deaths: 0,
     lastInputTime: Date.now(),
     lastPosition: { x: 0, y: 1.68, z: 0 },
     disconnectedAt: null,
     deathTime: null,
+    owned: new Set<WeaponId>(["pistol", "knife"]),
+    weaponAmmo: {},
   };
   room.players.set(playerId, player);
 
@@ -511,13 +550,15 @@ function handleJoinRoom(socket: Socket, data: C2SJoinRoom): void {
     weapon: "pistol",
     ammo: WEAPONS.pistol.magazine,
     reserve: WEAPONS.pistol.reserve,
-    credits: 800,
+    credits: START_CREDITS,
     kills: 0,
     deaths: 0,
     lastInputTime: Date.now(),
     lastPosition: { x: 0, y: 1.68, z: 0 },
     disconnectedAt: null,
     deathTime: null,
+    owned: new Set<WeaponId>(["pistol", "knife"]),
+    weaponAmmo: {},
   };
   room.players.set(playerId, player);
   room.lastActivity = Date.now();
@@ -642,19 +683,28 @@ function handlePlayerInput(socket: Socket, data: C2SPlayerInput): void {
   const p = room.players.get(playerId);
   if (!p || !p.alive) return;
 
+  // Every numeric field must be a real, finite number before it can touch player state:
+  // NaN slips past every "> limit" comparison and would poison the position.
+  const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+  if (!isNum(data.moveX) || !isNum(data.moveZ) || !isNum(data.yaw) || !isNum(data.pitch)) {
+    sendToSocket(socket.id, { type: "error", message: "Invalid input" } as any);
+    return;
+  }
+  const pitch = Math.max(-1.45, Math.min(1.45, data.pitch));
+
   const now = Date.now();
   room.lastActivity = now;
   const dt = (now - p.lastInputTime) / 1000;
   p.lastInputTime = now;
 
   const speed = Math.abs(data.moveX) + Math.abs(data.moveZ);
-  if (speed > 1.5) {
+  if (!(speed <= 1.5) || !(Math.abs(data.moveX) <= 1) || !(Math.abs(data.moveZ) <= 1)) {
     sendToSocket(socket.id, { type: "error", message: "Invalid movement" } as any);
     return;
   }
 
   const moveDist = SERVER_MOVE_SPEED * dt * speed;
-  if (moveDist > MAX_POSITION_DELTA) {
+  if (!(moveDist <= MAX_POSITION_DELTA)) {
     sendToSocket(socket.id, { type: "error", message: "Movement too fast" } as any);
     return;
   }
@@ -674,19 +724,16 @@ function handlePlayerInput(socket: Socket, data: C2SPlayerInput): void {
   } as any);
 
   if (data.fire) {
-    handlePlayerFire(room, p, data.yaw, data.pitch);
+    handlePlayerFire(room, p, data.yaw, pitch);
   }
 
   if (data.reload) {
     handlePlayerReload(room, p);
   }
 
-  if (data.switchWeapon && data.switchWeapon !== p.weapon) {
-    const spec = WEAPONS[data.switchWeapon];
-    if (spec) {
-      p.weapon = data.switchWeapon;
-      p.ammo = spec.magazine;
-      p.reserve = spec.reserve;
+  // Only weapons the player owns can be equipped, and switching never refills ammo.
+  if (isWeaponId(data.switchWeapon) && data.switchWeapon !== p.weapon) {
+    if (equipWeapon(p, data.switchWeapon)) {
       broadcastToRoom(room.roomCode, {
         type: "weapon_switched",
         playerId,
@@ -809,47 +856,61 @@ function handlePurchase(socket: Socket, data: C2SPurchase): void {
   if (!room || !playerId || room.roundState !== "buy") return;
 
   const p = room.players.get(playerId);
-  if (!p) return;
+  if (!p || !p.alive) return;
+  if (!Number.isFinite(p.credits)) p.credits = 0;
 
-  if (data.item === "armor") {
+  const item = (data as { item?: unknown }).item;
+  const sendScore = () => broadcastToRoom(room.roomCode, {
+    type: "score_update",
+    playerId: p.id,
+    kills: p.kills,
+    deaths: p.deaths,
+    credits: p.credits,
+  } as any);
+
+  if (item === "armor") {
     const cost = EQUIPMENT.armor.cost;
+    if (p.armor >= MAX_ARMOR) {
+      sendToSocket(socket.id, { type: "error", message: "Armor already full" } as any);
+      return;
+    }
     if (p.credits < cost) {
       sendToSocket(socket.id, { type: "error", message: "Insufficient funds" } as any);
       return;
     }
     p.credits -= cost;
-    p.armor = 50;
-    broadcastToRoom(room.roomCode, {
-      type: "score_update",
-      playerId: p.id,
-      kills: p.kills,
-      deaths: p.deaths,
-      credits: p.credits,
-    } as any);
-  } else {
-    const spec = WEAPONS[data.item];
-    if (!spec || spec.cost === 0) return;
-    if (p.credits < spec.cost) {
-      sendToSocket(socket.id, { type: "error", message: "Insufficient funds" } as any);
-      return;
-    }
-    p.credits -= spec.cost;
-    p.weapon = data.item;
-    p.ammo = spec.magazine;
-    p.reserve = spec.reserve;
-    broadcastToRoom(room.roomCode, {
-      type: "weapon_switched",
-      playerId: p.id,
-      weapon: data.item,
-    } as any);
-    broadcastToRoom(room.roomCode, {
-      type: "score_update",
-      playerId: p.id,
-      kills: p.kills,
-      deaths: p.deaths,
-      credits: p.credits,
-    } as any);
+    p.armor = Math.min(MAX_ARMOR, p.armor + 50);
+    sendScore();
+    return;
   }
+
+  if (!isWeaponId(item)) {
+    sendToSocket(socket.id, { type: "error", message: "Unknown item" } as any);
+    return;
+  }
+  const spec = WEAPONS[item];
+  if (!Number.isFinite(spec.cost) || spec.cost <= 0) {
+    sendToSocket(socket.id, { type: "error", message: "Item cannot be bought" } as any);
+    return;
+  }
+  if (p.owned.has(item)) {
+    sendToSocket(socket.id, { type: "error", message: "Already owned" } as any);
+    return;
+  }
+  if (p.credits < spec.cost) {
+    sendToSocket(socket.id, { type: "error", message: "Insufficient funds" } as any);
+    return;
+  }
+  p.credits -= spec.cost;
+  p.owned.add(item);
+  delete p.weaponAmmo[item];
+  equipWeapon(p, item);
+  broadcastToRoom(room.roomCode, {
+    type: "weapon_switched",
+    playerId: p.id,
+    weapon: item,
+  } as any);
+  sendScore();
 }
 
 // ===== Server tick loop =====
@@ -897,9 +958,7 @@ setInterval(() => {
       p.health = 100;
       p.armor = 0;
       p.alive = true;
-      p.weapon = "pistol";
-      p.ammo = WEAPONS.pistol.magazine;
-      p.reserve = WEAPONS.pistol.reserve;
+      resetLoadout(p);
       p.deathTime = null;
 
       broadcastToRoom(room.roomCode, {
