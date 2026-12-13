@@ -214,13 +214,17 @@ describe("SANDLINE multiplayer end-to-end", () => {
   });
 
   it("disconnecting a client removes or marks that player correctly", async () => {
-    const left = await new Promise<any>((resolve) => {
-      const t = setTimeout(() => resolve(null), 6000);
-      const h = (msg: any) => { if (msg && msg.type === "player_left") { clearTimeout(t); resolve(msg); } };
-      b.socket.on("message", h);
-    });
+    const aId = a.socket.id;
+    // Listen first, then act, then assert unconditionally (BUG-030).
+    b.queue = b.queue.filter((m) => m?.type !== "player_left" && m?.type !== "player_list");
+    const leftPromise = b.waitFor("player_left");
+    const rosterPromise = b.waitFor("player_list");
     a.disconnect();
-    if (left) expect(left.type).toBe("player_left");
+    const left = await leftPromise;
+    expect(left.playerId).toBe(aId);
+    // The roster sent to the remaining player no longer lists the disconnected one.
+    const roster = await rosterPromise;
+    expect(roster.players.map((p: any) => p.id)).not.toContain(aId);
   });
 });
 
