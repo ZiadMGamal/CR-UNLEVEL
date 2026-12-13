@@ -68,6 +68,9 @@ describe("SANDLINE multiplayer end-to-end", () => {
 
   beforeAll(async () => {
     process.env.PORT = String(port);
+    // Short buy and freeze phases: movement and shots only count once the round is live.
+    process.env.SANDLINE_BUY_SECONDS = "1";
+    process.env.SANDLINE_FREEZE_SECONDS = "0.2";
     // Dynamic import starts the server (it listens on module load) after PORT is set.
     serverRef = await import("../../../server/index.ts");
     await new Promise((r) => setTimeout(r, 250)); // let the http server begin listening
@@ -132,6 +135,8 @@ describe("SANDLINE multiplayer end-to-end", () => {
   });
 
   it("movement from A is received by B via player_updated", async () => {
+    let state = await a.waitFor("round_state");
+    while (state.state !== "active") state = await a.waitFor("round_state");
     // Reset the server's lastInputTime for A with a null move, then move.
     a.emit({ type: "player_input", moveX: 0, moveZ: 0, yaw: 0, pitch: 0, fire: false, aim: false, reload: false, switchWeapon: undefined, jump: false, timestamp: Date.now() });
     await new Promise((r) => setTimeout(r, 120));

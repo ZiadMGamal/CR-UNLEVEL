@@ -236,10 +236,12 @@ describe("SANDLINE multiplayer combat, respawn and weapons", () => {
     await a.waitForRoundState("active");
     await b.waitForRoundState("active");
 
-    // Alpha aims at Beta (spawns: attackers [-17,-13], defenders [16,-12]) and fires.
-    // Fire direction for yaw=-PI/2 is approx (+X, 0, 0), which points at Beta.
+    // Alpha aims straight at Beta (spawns: attackers [-17,-13], defenders [16,-12]) and fires
+    // at eye level. Forward is (-sin yaw, -cos yaw), so yaw = atan2(-dx, -dz). The shot passes
+    // over the low crate at (15,-13) and hits Beta in the head.
+    const aimYaw = Math.atan2(-(16 - -17), -(-12 - -13));
     a.emit({
-      type: "player_input", moveX: 0, moveZ: 0, yaw: -Math.PI / 2, pitch: 0,
+      type: "player_input", moveX: 0, moveZ: 0, yaw: aimYaw, pitch: 0,
       fire: true, aim: false, reload: false, switchWeapon: undefined, jump: false, timestamp: Date.now(),
     });
 
