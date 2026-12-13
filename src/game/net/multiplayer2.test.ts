@@ -269,11 +269,20 @@ describe("SANDLINE multiplayer combat, respawn and weapons", () => {
     while (scoreA.kills < 1) scoreA = await a.waitFor("score_update");
     expect(scoreA.playerId).toBe(a.socket.id);
     expect(scoreA.kills).toBeGreaterThanOrEqual(1);
-    await b.waitFor("score_update");
+    // The kill pays the kill reward (10000 - 2400 for the sniper + 150).
+    expect(scoreA.credits).toBe(10000 - 2400 + 150);
+    // The victim's death count is broadcast straight away, not on respawn.
+    let victimScore = await b.waitFor("score_update");
+    while (victimScore.playerId !== b.socket.id) victimScore = await b.waitFor("score_update");
+    expect(victimScore.deaths).toBe(1);
 
     // Eliminating the only defender ends the round for the attackers.
     const endingA = await a.waitForRoundState("ending");
     expect(endingA.teamScores.attackers).toBe(1);
+    // Round income: the winner gets the win reward on top.
+    let roundPay = await a.waitFor("score_update");
+    while (roundPay.playerId !== a.socket.id || roundPay.credits === scoreA.credits) roundPay = await a.waitFor("score_update");
+    expect(roundPay.credits).toBe(10000 - 2400 + 150 + 1400);
     await b.waitForRoundState("ending");
 
     // Round 2 starts: the victim is spawned again and both clients are notified.
@@ -327,5 +336,29 @@ describe("SANDLINE multiplayer combat, respawn and weapons", () => {
     input({});
     const reloaded = await a.waitFor("reloaded");
     expect(reloaded.ammo).toBe(12);
+  });
+  it("announces new players and relays chat inside the room (BUG-025)", async () => {
+    a.emit({ type: "leave_room" });
+    b.emit({ type: "leave_room" });
+    await new Promise((r) => setTimeout(r, 150));
+    a.queue = [];
+    b.queue = [];
+    a.emit({ type: "create_room", roomName: "Chat Room", playerName: "Alpha" });
+    const created = await a.waitFor("room_created");
+    b.emit({ type: "join_room", roomCode: created.roomCode, playerName: "Beta" });
+    await b.waitFor("room_joined");
+
+    const joined = await a.waitFor("player_joined");
+    expect(joined.player.id).toBe(b.socket.id);
+    expect(joined.player.name).toBe("Beta");
+    await b.expectNo("player_joined", 300);
+
+    b.emit({ type: "chat", message: "  hello\u0007 team  " });
+    const chatA = await a.waitFor("chat");
+    expect(chatA).toMatchObject({ playerId: b.socket.id, playerName: "Beta", message: "hello team" });
+    await b.waitFor("chat");
+
+    b.emit({ type: "chat", message: 42 });
+    expect((await b.waitFor("error")).message).toBe("Invalid chat message");
   });
 });

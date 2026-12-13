@@ -7,7 +7,7 @@ import { io, type Socket } from "socket.io-client";
 import type {
   NetworkMessage, S2CPlayerInfo, S2CRoomInfo, TeamId, WeaponId, RoundState,
   C2SPlayerInput, C2SSetReady, C2SSetTeam, C2SStartMatch, C2SJoinRoom,
-  C2SCreateRoom, C2SLeaveRoom, C2SPurchase,
+  C2SCreateRoom, C2SLeaveRoom, C2SPurchase, C2SChat,
 } from "@/shared/types";
 
 interface RemotePlayer {
@@ -42,6 +42,7 @@ export class NetworkClient {
   onRoomJoined?: (roomCode: string, roomName: string, playerId: string, playerName: string, team: TeamId, players: S2CPlayerInfo[], hostId: string) => void;
   onPlayerList?: (players: S2CPlayerInfo[]) => void;
   onPlayerJoined?: (player: S2CPlayerInfo) => void;
+  onChat?: (playerId: string, playerName: string, message: string) => void;
   onPlayerLeft?: (playerId: string) => void;
   onPlayerUpdated?: (playerId: string, updates: Partial<S2CPlayerInfo>) => void;
   onHostChanged?: (newHostId: string) => void;
@@ -157,6 +158,9 @@ export class NetworkClient {
       case "match_over":
         this.onMatchOver?.(msg.winner, msg.teamScores);
         break;
+      case "chat":
+        this.onChat?.(msg.playerId, msg.playerName, msg.message);
+        break;
       case "connection_status":
         this.onConnectionStatus?.(msg.connected, msg.reconnecting);
         break;
@@ -190,6 +194,11 @@ export class NetworkClient {
 
   startMatch(): void {
     this.send({ type: "start_match" } as C2SStartMatch);
+  }
+
+  /** Sends a chat line to everyone in the room (the server trims it to MAX_CHAT_LENGTH). */
+  sendChat(message: string): void {
+    this.send({ type: "chat", message } as C2SChat);
   }
 
   sendPlayerInput(input: Omit<C2SPlayerInput, "type"> & { timestamp?: number }): void {

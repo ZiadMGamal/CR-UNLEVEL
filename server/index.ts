@@ -9,7 +9,7 @@ import { Server as IOServer, Socket } from "socket.io";
 import type {
   TeamId, WeaponId, RoundState,
   C2SCreateRoom, C2SJoinRoom, C2SLeaveRoom, C2SSetReady, C2SSetTeam,
-  C2SStartMatch, C2SPlayerInput, C2SPurchase,
+  C2SStartMatch, C2SPlayerInput, C2SPurchase, C2SChat,
   S2CRoomCreated, S2CRoomJoined, S2CError, S2CPlayerList, S2CPlayerJoined,
   S2CPlayerLeft, S2CPlayerUpdated, S2CHostChanged, S2CRoomClosed,
   S2CRoomList, S2CMatchStart, S2CRoundState, S2CPlayerSpawned,
@@ -17,6 +17,7 @@ import type {
   S2CWeaponSwitched, S2CScoreUpdate, S2CMatchOver, S2CConnectionStatus,
   S2CPlayerInfo, S2CRoomInfo,
 } from "../src/shared/types";
+import { MAX_CHAT_LENGTH } from "../src/shared/types";
 import { applyDamage } from "../src/game/systems/damage";
 import { GAME, WEAPONS, EQUIPMENT, ATTACKER_SPAWNS, DEFENDER_SPAWNS, MAP_BLOCKS } from "../src/game/config";
 import { moveDirection, moveCircleAgainstBoxes } from "../src/shared/movement";
@@ -310,6 +311,23 @@ function broadcastRoundState(room: Room): void {
   } as any);
 }
 
+/** Most credits a player can hold, matching the client economy (systems/economy.ts). */
+const MAX_CREDITS = 16000;
+
+function addCredits(p: RoomPlayer, amount: number): void {
+  p.credits = Math.min(MAX_CREDITS, Math.max(0, p.credits + amount));
+}
+
+function broadcastScore(room: Room, p: RoomPlayer): void {
+  broadcastToRoom(room.roomCode, {
+    type: "score_update",
+    playerId: p.id,
+    kills: p.kills,
+    deaths: p.deaths,
+    credits: p.credits,
+  } as any);
+}
+
 /** Ends the current round exactly once and schedules the move to the next round. */
 function endRound(room: Room, winner: TeamId): void {
   if (room.roundEnded || room.status !== "in_progress") return;
@@ -317,6 +335,12 @@ function endRound(room: Room, winner: TeamId): void {
   room.teamScores[winner]++;
   room.roundState = "ending";
   room.roundTimer = ROUND_END_DELAY;
+  // Round income, like the single-player economy: the winners earn more than the losers.
+  for (const p of room.players.values()) {
+    if (p.disconnectedAt) continue;
+    addCredits(p, p.team === winner ? GAME.WIN_REWARD : GAME.LOSS_REWARD);
+    broadcastScore(room, p);
+  }
   broadcastRoundState(room);
 }
 
@@ -445,6 +469,7 @@ io.on("connection", (socket: Socket) => {
         case "start_match": handleStartMatch(socket); break;
         case "player_input": handlePlayerInput(socket, message as unknown as C2SPlayerInput); break;
         case "purchase": handlePurchase(socket, message as unknown as C2SPurchase); break;
+        case "chat": handleChat(socket, message as unknown as C2SChat); break;
         default:
           sendToSocket(socket.id, { type: "error", message: "Unknown message type" } as any);
       }
@@ -649,9 +674,29 @@ function handleJoinRoom(socket: Socket, data: C2SJoinRoom): void {
     players: Array.from(room.players.values()).map(createPlayerInfo),
     hostId: room.hostId,
   } as any);
+  // Everyone already in the room hears about the newcomer.
+  socket.to(data.roomCode).emit("message", { type: "player_joined", player: createPlayerInfo(player) });
 
   updateRoomPlayers(room);
   broadcastRoomList();
+}
+
+function handleChat(socket: Socket, data: C2SChat): void {
+  const roomCode = socketToRoom.get(socket.id);
+  const playerId = socketToPlayerId.get(socket.id);
+  const room = roomCode ? rooms.get(roomCode) : undefined;
+  const p = room && playerId ? room.players.get(playerId) : undefined;
+  if (!room || !p) return;
+  const raw = (data as { message?: unknown }).message;
+  if (typeof raw !== "string") {
+    sendToSocket(socket.id, { type: "error", message: "Invalid chat message" } as any);
+    return;
+  }
+  // Same cleanup as player names: no control characters, bounded length.
+  const message = raw.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, MAX_CHAT_LENGTH);
+  if (!message) return;
+  room.lastActivity = Date.now();
+  broadcastToRoom(room.roomCode, { type: "chat", playerId: p.id, playerName: p.name, message } as any);
 }
 
 function handleLeaveRoom(socket: Socket): void {
@@ -871,6 +916,7 @@ function handlePlayerFire(room: Room, shooter: RoomPlayer, yaw: number, pitch: n
       hitTarget.deathTime = Date.now();
       shooter.kills++;
       hitTarget.deaths++;
+      addCredits(shooter, GAME.KILL_REWARD);
       broadcastToRoom(room.roomCode, {
         type: "player_died",
         victimId: hitTarget.id,
@@ -878,13 +924,9 @@ function handlePlayerFire(room: Room, shooter: RoomPlayer, yaw: number, pitch: n
         weapon: shooter.weapon,
         headshot,
       } as any);
-      broadcastToRoom(room.roomCode, {
-        type: "score_update",
-        playerId: shooter.id,
-        kills: shooter.kills,
-        deaths: shooter.deaths,
-        credits: shooter.credits,
-      } as any);
+      // Both scoreboards change now: the killer's kills and credits, the victim's deaths.
+      broadcastScore(room, shooter);
+      broadcastScore(room, hitTarget);
 
       const aliveAttackers = Array.from(room.players.values()).filter(p => p.team === "attackers" && p.alive).length;
       const aliveDefenders = Array.from(room.players.values()).filter(p => p.team === "defenders" && p.alive).length;
