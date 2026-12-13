@@ -11,7 +11,8 @@
     "check": "tsc -b",
     "preview": "vite preview",
     "verify": "node scripts/verify-game.mjs",
-    "test": "vitest run"
+    "test": "vitest run",
+    "audit": "npm audit --audit-level=high"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.17.3",
@@ -40,6 +41,6 @@
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "vite": "^7.2.2",
-    "vitest": "^3.2.4"
+    "vitest": "^5.1.2"
   }
 }

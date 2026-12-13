@@ -246,13 +246,17 @@ export type S2CPlayerInfo = {
   rotation: number;
 };
 
+/**
+ * Public room summary. The room code (the invite secret) and the host's socket id are only
+ * sent to players inside the room, never in the server-wide room_list broadcast.
+ */
 export type S2CRoomInfo = {
-  roomCode: string;
+  roomCode?: string;
   roomName: string;
   playerCount: number;
   maxPlayers: number;
   status: "waiting" | "starting" | "in_progress" | "finished";
-  hostId: string;
+  hostId?: string;
 };
 
 export type NetworkMessage = C2SCreateRoom | C2SJoinRoom | C2SLeaveRoom |
