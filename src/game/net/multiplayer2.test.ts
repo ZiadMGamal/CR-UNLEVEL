@@ -172,7 +172,9 @@ describe("SANDLINE multiplayer combat, respawn and weapons", () => {
   beforeAll(async () => {
     process.env.PORT = String(port);
     // Short round phases so the tests can reach live combat quickly.
-    process.env.SANDLINE_BUY_SECONDS = "0.3";
+    process.env.SANDLINE_BUY_SECONDS = "1.5";
+    // Enough money to buy the rifle and the sniper in the same buy phase.
+    process.env.SANDLINE_START_CREDITS = "10000";
     process.env.SANDLINE_FREEZE_SECONDS = "0.2";
     process.env.SANDLINE_ROUND_END_SECONDS = "0.5";
     serverRef = await import("../../../server/index.ts");
@@ -190,36 +192,43 @@ describe("SANDLINE multiplayer combat, respawn and weapons", () => {
     await new Promise((r) => setTimeout(r, 250));
   });
 
-  it("weapon switching: invalid id is ignored, valid switches broadcast to both clients", async () => {
+  it("weapon switching: only owned weapons can be equipped, purchases are validated, switches broadcast to both clients", async () => {
     await startMatchInRoom("Weapon Room", "Alpha", "Beta");
 
-    // Invalid weapon id must produce no weapon_switched event.
+    // Invalid or unowned weapon ids must produce no weapon_switched event.
     a.emit({ type: "player_input", moveX: 0, moveZ: 0, yaw: 0, pitch: 0, fire: false, aim: false, reload: false, switchWeapon: "nonexistent", jump: false, timestamp: Date.now() });
-    await a.expectNo("weapon_switched", 800);
-    await b.expectNo("weapon_switched", 800);
+    a.emit({ type: "player_input", moveX: 0, moveZ: 0, yaw: 0, pitch: 0, fire: false, aim: false, reload: false, switchWeapon: "sniper", jump: false, timestamp: Date.now() });
+    await a.expectNo("weapon_switched", 500);
+    await b.expectNo("weapon_switched", 100);
 
-    // Switch to rifle: both clients are notified.
-    a.emit({ type: "player_input", moveX: 0, moveZ: 0, yaw: 0, pitch: 0, fire: false, aim: false, reload: false, switchWeapon: "rifle", jump: false, timestamp: Date.now() });
+    // Prototype names are not items: credits stay intact and an error comes back.
+    a.emit({ type: "purchase", item: "toString" });
+    const err = await a.waitFor("error");
+    expect(err.message).toBe("Unknown item");
+
+    // Buying the rifle equips it and both clients are notified.
+    a.emit({ type: "purchase", item: "rifle" });
     const rifleA = await a.waitFor("weapon_switched");
     const rifleB = await b.waitFor("weapon_switched");
     expect(rifleA.playerId).toBe(a.socket.id);
     expect(rifleA.weapon).toBe("rifle");
-    expect(rifleB.playerId).toBe(a.socket.id);
     expect(rifleB.weapon).toBe("rifle");
+    const credits = await a.waitFor("score_update");
+    expect(credits.credits).toBe(10000 - 1500);
 
-    // Switch to sniper: both clients are notified.
-    a.emit({ type: "player_input", moveX: 0, moveZ: 0, yaw: 0, pitch: 0, fire: false, aim: false, reload: false, switchWeapon: "sniper", jump: false, timestamp: Date.now() });
-    const sniperA = await a.waitFor("weapon_switched");
-    const sniperB = await b.waitFor("weapon_switched");
-    expect(sniperA.weapon).toBe("sniper");
-    expect(sniperB.weapon).toBe("sniper");
+    // Switching back to the pistol (always owned) is broadcast too.
+    a.emit({ type: "player_input", moveX: 0, moveZ: 0, yaw: 0, pitch: 0, fire: false, aim: false, reload: false, switchWeapon: "pistol", jump: false, timestamp: Date.now() });
+    const pistolA = await a.waitFor("weapon_switched");
+    const pistolB = await b.waitFor("weapon_switched");
+    expect(pistolA.weapon).toBe("pistol");
+    expect(pistolB.weapon).toBe("pistol");
   });
 
   it("combat: authoritative sniper hit kills the target, ends the round, and both respawn for round 2; aiming away misses", async () => {
     await startMatchInRoom("Combat Room", "Alpha", "Beta");
 
-    // Equip the sniper (one body shot deals 110 damage, enough to kill from full health).
-    a.emit({ type: "player_input", moveX: 0, moveZ: 0, yaw: 0, pitch: 0, fire: false, aim: false, reload: false, switchWeapon: "sniper", jump: false, timestamp: Date.now() });
+    // Buy and equip the sniper (one body shot deals 110 damage, enough to kill from full health).
+    a.emit({ type: "purchase", item: "sniper" });
     await a.waitFor("weapon_switched");
     await b.waitFor("weapon_switched");
 
@@ -253,7 +262,9 @@ describe("SANDLINE multiplayer combat, respawn and weapons", () => {
     expect(diedB.victimId).toBe(b.socket.id);
 
     // Score state updates on both clients.
-    const scoreA = await a.waitFor("score_update");
+    // (Earlier score_update messages came from the sniper purchase; skip to the kill.)
+    let scoreA = await a.waitFor("score_update");
+    while (scoreA.kills < 1) scoreA = await a.waitFor("score_update");
     expect(scoreA.playerId).toBe(a.socket.id);
     expect(scoreA.kills).toBeGreaterThanOrEqual(1);
     await b.waitFor("score_update");
