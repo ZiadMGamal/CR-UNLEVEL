@@ -87,4 +87,33 @@ describe("server boundary validation (BUG-017)", () => {
     expect(allow).not.toBe("*");
     expect(res.headers.get("access-control-allow-credentials")).not.toBe("true");
   });
+  it("frees the lobby slot and team place of a player who disconnects (BUG-026)", async () => {
+    const host = await client();
+    host.emit({ type: "create_room", roomName: "Revolving", playerName: "Host", maxPlayers: 2 });
+    const created = await host.next("room_created");
+    for (let i = 0; i < 5; i++) {
+      const guest = await client();
+      guest.emit({ type: "join_room", roomCode: created.roomCode, playerName: `Guest${i}` });
+      const joined = await guest.next("room_joined");
+      expect(joined.team).not.toBe(created.team); // 1v1, so always the other side
+      guest.socket.disconnect();
+      await host.next("player_left");
+    }
+    const last = await client();
+    last.emit({ type: "join_room", roomCode: created.roomCode, playerName: "Last" });
+    const joined = await last.next("room_joined");
+    expect(joined.players).toHaveLength(2);
+  });
+
+  it("hands the host role on when the host disconnects", async () => {
+    const host = await client();
+    host.emit({ type: "create_room", roomName: "HostDrop", playerName: "Host" });
+    const created = await host.next("room_created");
+    const guest = await client();
+    guest.emit({ type: "join_room", roomCode: created.roomCode, playerName: "Guest" });
+    await guest.next("room_joined");
+    host.socket.disconnect();
+    const changed = await guest.next("host_changed");
+    expect(changed.newHostId).toBe(guest.socket.id);
+  });
 });
