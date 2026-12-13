@@ -218,6 +218,21 @@ export class NetworkClient {
     this.send({ type: "purchase", item } as C2SPurchase);
   }
 
+  /** Drops every callback a game registered, so a disposed game is never called again. */
+  clearHandlers(): void {
+    for (const key of Object.keys(this) as (keyof this)[]) {
+      if (typeof key === "string" && key.startsWith("on") && typeof this[key] === "function") {
+        delete this[key];
+      }
+    }
+  }
+
+  /** Leaves the room, closes the socket and forgets every callback. */
+  reset(): void {
+    this.clearHandlers();
+    this.disconnect();
+  }
+
   disconnect(): void {
     if (this.socket) {
       this.socket.removeListener("message", this.messageHandler);

@@ -20,6 +20,7 @@ import { BotManager } from "./ai/bot";
 import { eyePosition, viewDirection, SPAWN_CLEARANCE } from "./systems/aim";
 import { shouldAdvanceSimulation, type GameMode } from "./systems/simulation";
 import { networkClient } from "./net/client";
+import { removeAndDispose } from "./systems/disposal";
 import { NET_TICK_RATE, type S2CPlayerInfo } from "@/shared/types";
 
 /** Weapons with a model file in public/assets/weapons/<id>/model.glb (see CREDITS.md). */
@@ -272,7 +273,7 @@ class Game {
       networkClient.onPlayerLeft = (playerId) => {
         const rp = this.remotePlayers.get(playerId);
         if (rp) {
-          this.scene.remove(rp.mesh);
+          removeAndDispose(rp.mesh);
           this.remotePlayers.delete(playerId);
         }
       };
@@ -1180,6 +1181,9 @@ private onBotKilled(botId: number): void {
     if (this.disposed) return;
     this.disposed = true;
     this.loop.stop();
+    if (this.networkMode) networkClient.reset();
+    for (const rp of this.remotePlayers.values()) removeAndDispose(rp.mesh);
+    this.remotePlayers.clear();
     this.input.dispose();
     this.audio.dispose();
     if (this.botManager) this.botManager.dispose();
@@ -1199,6 +1203,9 @@ private onBotKilled(botId: number): void {
     delete window.__gameProbe;
     delete window.__gameDebug;
     delete window.__gameTest;
+    delete window.__roomCode;
+    window.__GAME_READY__ = false;
+    window.__ASSETS_READY__ = false;
   }
 }
 

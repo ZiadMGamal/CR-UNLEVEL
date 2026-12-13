@@ -6,6 +6,7 @@
  */
 
 import * as THREE from "three";
+import { removeAndDispose } from "../systems/disposal";
 import { WEAPONS, type WeaponId, mulberry32, TEAMS, type TeamId } from "../config";
 import type { World } from "../world";
 import type { WeaponSpec } from "../config";
@@ -454,7 +455,7 @@ export class BotManager {
   }
 
   dispose(): void {
-    for (const bot of this.bots) this.scene.remove(bot.getGroup());
+    for (const bot of this.bots) removeAndDispose(bot.getGroup());
     this.bots.length = 0;
     this.shootableTargets.length = 0;
   }
