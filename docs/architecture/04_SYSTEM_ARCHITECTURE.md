@@ -64,7 +64,6 @@ flowchart TB
             AUD["audio.ts — Web Audio SFX/music"]
             EFF["effects.ts — tracers/particles pools"]
             STO["storage.ts — localStorage"]
-            ENM["enemies.ts — legacy enemy system"]
             subgraph AI["ai/"]
                 BOT["bot.ts — BotManager + FSM bots"]
             end
@@ -92,7 +91,7 @@ flowchart TB
 
     MAIN --> APP --> HOME
     HOME --> BOOT
-    BOOT --> ENG & WRLD & INP & AUD & EFF & STO & ENM & BOT & RND & WPN & ECO & DMG & COL & TEAM & CLI
+    BOOT --> ENG & WRLD & INP & AUD & EFF & STO & BOT & RND & WPN & ECO & DMG & COL & TEAM & CLI
     BOT --> WRLD
     CLI --> TYPES
     SRV --> TYPES

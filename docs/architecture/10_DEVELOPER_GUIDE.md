@@ -43,8 +43,6 @@ src/
     input.ts               key/mouse → axes/actions (mapping conventions are FIXED)
     audio.ts               WebAudio synth SFX/music + mute
     effects.ts             pooled tracers/bursts/flash
-    enemies.ts             LEGACY enemy system (superseded by bots — do not extend)
-    state.ts               GameStateMachine (UNUSED in game flow)
     storage.ts             defensive localStorage wrapper
     ai/bot.ts              BotManager + 18-state FSM bots
     systems/
