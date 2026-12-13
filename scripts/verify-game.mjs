@@ -19,7 +19,7 @@
 import { chromium } from "playwright";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -35,6 +35,20 @@ const DIST = existsSync(join(ROOT, "dist/public/index.html"))
 if (!existsSync(join(DIST, "index.html"))) {
   console.error(`VERIFY FAIL: no build output at ${DIST} — run \`npm run build\` first`);
   process.exit(1);
+}
+// 0) Bundle budget: the entry script the page loads first must stay small; the game, Three.js
+// and Rapier load as separate chunks afterwards.
+const ENTRY_BUDGET_BYTES = 500 * 1024;
+{
+  const html = readFileSync(join(DIST, "index.html"), "utf8");
+  const entry = html.match(/<script[^>]+type="module"[^>]+src="([^"]+)"/)?.[1];
+  if (entry) {
+    const size = statSync(resolve(DIST, entry)).size;
+    if (size > ENTRY_BUDGET_BYTES) {
+      console.error(`VERIFY FAIL: entry chunk ${entry} is ${(size / 1024).toFixed(0)} kB (budget ${ENTRY_BUDGET_BYTES / 1024} kB)`);
+      process.exit(1);
+    }
+  }
 }
 const SHOTS = join(ROOT, "verification-shots");
 mkdirSync(SHOTS, { recursive: true });

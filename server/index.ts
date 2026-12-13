@@ -17,7 +17,7 @@ import type {
   S2CWeaponSwitched, S2CScoreUpdate, S2CMatchOver, S2CConnectionStatus,
   S2CPlayerInfo, S2CRoomInfo,
 } from "../src/shared/types";
-import { MAX_CHAT_LENGTH } from "../src/shared/types";
+import { MAX_CHAT_LENGTH, NET_TICK_RATE } from "../src/shared/types";
 import { applyDamage } from "../src/game/systems/damage";
 import { GAME, WEAPONS, EQUIPMENT, ATTACKER_SPAWNS, DEFENDER_SPAWNS, MAP_BLOCKS } from "../src/game/config";
 import { moveDirection, moveCircleAgainstBoxes } from "../src/shared/movement";
@@ -27,7 +27,7 @@ import { rayBlockDistance, rayPlayerHit } from "../src/shared/hitscan";
 const PORT = Number(process.env.PORT || 3001);
 const MAX_ROOMS = 100;
 const ROOM_CODE_LENGTH = 6;
-const TICK_RATE = 30;
+const TICK_RATE = NET_TICK_RATE;
 const SERVER_MOVE_SPEED = 5.4;
 const MAX_POSITION_DELTA = 10;
 /** Longest gap between two inputs that still counts as continuous movement (idle players resume normally). */
@@ -121,6 +121,8 @@ interface RoomPlayer {
   reloadEndsAt: number | null;
   /** Whether the trigger was down in the previous input, for the semi-automatic rule. */
   fireHeld: boolean;
+  /** Position or rotation changed since the last snapshot. */
+  transformDirty?: boolean;
   /** Weapons this player has bought (or starts with) this life. */
   owned: Set<WeaponId>;
   /** Saved magazine/reserve for every owned weapon that is not currently in hand. */
@@ -856,14 +858,10 @@ function handlePlayerInput(socket: Socket, data: C2SPlayerInput): void {
   const moveDist = live ? SERVER_MOVE_SPEED * dt : 0;
   if (!(moveDist <= MAX_POSITION_DELTA)) return;
   if (moveDist > 0) moveCircleAgainstBoxes(p.position, dir.x * moveDist, dir.z * moveDist, GAME.PLAYER_RADIUS, MAP_BLOCKS, GAME.MAP_X, GAME.MAP_Z);
+  if (moved(p.lastPosition, p.position) || p.rotation !== data.yaw) p.transformDirty = true;
   p.rotation = data.yaw;
   p.lastPosition = { ...p.position };
-
-  broadcastToRoom(room.roomCode, {
-    type: "player_updated",
-    playerId,
-    updates: { position: { ...p.position }, rotation: p.rotation },
-  } as any);
+  // No broadcast here: the tick loop sends one snapshot per room (broadcastSnapshot).
 
   finishReloadIfDue(room, p, now);
 
@@ -1069,6 +1067,21 @@ function handlePurchase(socket: Socket, data: C2SPurchase): void {
 
 // ===== Server tick loop =====
 
+function moved(a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }): boolean {
+  return a.x !== b.x || a.y !== b.y || a.z !== b.z;
+}
+
+/** One message per room per tick with every player that moved or turned, instead of one per input. */
+function broadcastSnapshot(room: Room): void {
+  const players: Array<{ playerId: string; position: { x: number; y: number; z: number }; rotation: number }> = [];
+  for (const p of room.players.values()) {
+    if (!p.transformDirty) continue;
+    p.transformDirty = false;
+    players.push({ playerId: p.id, position: { ...p.position }, rotation: p.rotation });
+  }
+  if (players.length) broadcastToRoom(room.roomCode, { type: "player_snapshot", players } as any);
+}
+
 /** Removes rooms that can never be used again so they stop counting against MAX_ROOMS. */
 function sweepRooms(now: number): void {
   let removed = false;
@@ -1099,6 +1112,7 @@ setInterval(() => {
   }
   for (const room of rooms.values()) {
     if (room.status !== "in_progress") continue;
+    broadcastSnapshot(room);
     tickRound(room, 1 / TICK_RATE);
     if (room.status !== "in_progress") continue;
 

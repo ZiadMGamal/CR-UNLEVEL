@@ -62,8 +62,7 @@ scripts/
   verify-game.mjs          Playwright smoke self-check (build first)
 tests/multiplayer.e2e.ts   Playwright e2e (server :31339 + vite preview :3000)
 docs/architecture/         this documentation set
-public/assets/weapons/     rifle/ sniper/ GLBs (pistol missing → fallback)
-public/rapier_wasm3d_bg.wasm
+public/assets/weapons/     rifle/ sniper/ GLBs (pistol is built in code)
 ```
 
 ## 3. The Non-Negotiable Contracts
@@ -149,9 +148,9 @@ npx playwright test   # tests/multiplayer.e2e.ts (boots its own servers)
    a stuck camera at origin in dev — that's CRIT-1, not your change.
 2. **Pistol GLB missing** → `Weapon asset pistol unavailable; using local fallback` warning
    is expected; add `public/assets/weapons/pistol/model.glb` to silence it.
-3. **`npm run check` does not check the server.** Type errors in `server/index.ts` surface
-   only when running tsx/vitest.
-4. **Phaser and lucide-react are installed but unused.** Don't reach for them by reflex.
+3. **`npm run check` covers client, server, scripts and e2e tests** (see the tsconfig references).
+4. **The game is loaded lazily.** `Home.tsx` imports `@/game/boot` dynamically, so Three.js,
+   Rapier and Socket.IO arrive as separate chunks; keep the entry chunk under 500 kB (checked by `npm run verify`).
 5. **Round `winScore` in solo** is 3 of 3 rounds (computed, not the majority-2 you might
    expect) — match-over actually triggers via the `maxRounds` guard; don't "fix" one side
    without the other (02 MED-4).

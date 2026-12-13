@@ -20,7 +20,7 @@ import { BotManager } from "./ai/bot";
 import { eyePosition, viewDirection, SPAWN_CLEARANCE } from "./systems/aim";
 import { shouldAdvanceSimulation, type GameMode } from "./systems/simulation";
 import { networkClient } from "./net/client";
-import type { S2CPlayerInfo } from "@/shared/types";
+import { NET_TICK_RATE, type S2CPlayerInfo } from "@/shared/types";
 
 /** Weapons with a model file in public/assets/weapons/<id>/model.glb (see CREDITS.md). */
 const SHIPPED_WEAPON_MODELS: ReadonlySet<WeaponId> = new Set<WeaponId>(["rifle", "sniper"]);
@@ -100,6 +100,7 @@ class Game {
   private roomCode: string | null = null;
   private readonly remotePlayers = new Map<string, RemotePlayerData>();
   private inputSendTimer = 0;
+  private lastSentInput: { fire: boolean; jump: boolean; switchWeapon: WeaponId; aim: boolean } | null = null;
   private hostId: string | null = null;
   private lobbyPlayers: S2CPlayerInfo[] = [];
   private reloadRequested = false;
@@ -1057,7 +1058,9 @@ private onBotKilled(botId: number): void {
     }
 
     if (this.networkMode && networkClient.isConnected && this.mode === "playing") {
-      networkClient.sendPlayerInput({
+      // Continuous movement/look goes out at NET_TICK_RATE; a change to a discrete action
+      // (trigger, reload, weapon, jump) is sent straight away so short taps are never lost.
+      const input = {
         moveX: this.input.moveX,
         moveZ: this.input.moveZ,
         yaw: this.yaw,
@@ -1067,9 +1070,17 @@ private onBotKilled(botId: number): void {
         reload: this.reloadRequested,
         switchWeapon: this.currentWeapon,
         jump: this.input.isHeld("Space"),
-        timestamp: Date.now(),
-      });
-      this.reloadRequested = false;
+      };
+      this.inputSendTimer -= dt;
+      const last = this.lastSentInput;
+      const discreteChange = !last || input.reload || input.fire !== last.fire || input.jump !== last.jump
+        || input.switchWeapon !== last.switchWeapon || input.aim !== last.aim;
+      if (discreteChange || this.inputSendTimer <= 0) {
+        networkClient.sendPlayerInput({ ...input, timestamp: Date.now() });
+        this.lastSentInput = input;
+        this.inputSendTimer = 1 / NET_TICK_RATE;
+        this.reloadRequested = false;
+      }
       for (const rp of this.remotePlayers.values()) {
         rp.interpolatedPosition.x += (rp.position.x - rp.interpolatedPosition.x) * Math.min(1, dt * 10);
         rp.interpolatedPosition.y += (rp.position.y - rp.interpolatedPosition.y) * Math.min(1, dt * 10);

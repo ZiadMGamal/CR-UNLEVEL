@@ -20,9 +20,9 @@ export function getPhysicsGeneration(): number {
 
 function ensureWasm(): Promise<void> {
   if (!wasmReady) {
-    wasmReady = (RAPIER as unknown as { init: (opts?: { module_or_path: string }) => Promise<void> })
-      // Browsers load the wasm file served by Vite; Node (tests) uses the copy embedded in the package.
-      .init(typeof window === "undefined" ? undefined : { module_or_path: "/rapier_wasm3d_bg.wasm" })
+    // The compat build always uses the WASM embedded in the package (in browsers and in Node),
+    // so no separate .wasm file is fetched or shipped.
+    wasmReady = RAPIER.init()
       .catch((err) => {
         wasmReady = null; // allow a later retry
         throw err;
