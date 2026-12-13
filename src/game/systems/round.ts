@@ -116,7 +116,7 @@ export class RoundManager {
       this.buyTimer = Math.max(0, this.buyTimer - dt);
       if (this.buyTimer <= 0) {
         this.transition("freeze");
-        this.roundTimer = this.config.roundTime;
+        this.roundTimer = this.config.freezeTime;
         this.bombTimer = this.config.bombTimer;
         this.plantProgress = 0;
         this.defuseProgress = 0;
@@ -159,9 +159,16 @@ export class RoundManager {
       return;
     }
 
-    if (this.state === "summary" || this.state === "sideSwitch") {
+    if (this.state === "summary") {
       this.roundTimer = Math.max(0, this.roundTimer - dt);
       if (this.roundTimer <= 0) this.nextRound();
+      return;
+    }
+
+    if (this.state === "sideSwitch") {
+      // nextRound() already counted this round when it entered sideSwitch: just open its buy phase.
+      this.roundTimer = Math.max(0, this.roundTimer - dt);
+      if (this.roundTimer <= 0) this.openBuyPhase();
       return;
     }
   }
@@ -230,10 +237,14 @@ export class RoundManager {
       this.transition("sideSwitch");
       this.roundTimer = 8;
     } else {
-      this.transition("buy");
-      this.buyTimer = this.config.buyTime;
-      this.roundTimer = this.config.roundTime;
+      this.openBuyPhase();
     }
+  }
+
+  private openBuyPhase(): void {
+    this.transition("buy");
+    this.buyTimer = this.config.buyTime;
+    this.roundTimer = this.config.roundTime;
   }
 
   /**
