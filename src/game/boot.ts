@@ -15,16 +15,17 @@ import { WeaponSystem } from "./systems/weapons";
 import { applyDamage, type HitRegion, type DamageConfig } from "./systems/damage";
 import { moveDirection } from "../shared/movement";
 import { BODY_BOTTOM_Y, BODY_RADIUS, BODY_TOP_Y, HEAD_CENTER_Y, HEAD_RADIUS } from "../shared/hitscan";
-import { initPhysics, createPlayerCapsule, createPlayerCapsuleAsync, getPlayerPosition, setPlayerPosition, movePlayer, jumpPlayer, isPlayerGrounded, raycast, stepPhysics, addStaticWorldColliders, disposePhysics, getPhysicsGeneration } from "./systems/collision";
+import { initPhysics, createPlayerCapsule, createPlayerCapsuleAsync, getPlayerPosition, setPlayerPosition, setPlayerVelocity, movePlayer, jumpPlayer, isPlayerGrounded, raycast, stepPhysics, addStaticWorldColliders, disposePhysics, getPhysicsGeneration } from "./systems/collision";
 import { BotManager } from "./ai/bot";
 import { eyePosition, viewDirection, SPAWN_CLEARANCE } from "./systems/aim";
+import { shouldAdvanceSimulation, type GameMode } from "./systems/simulation";
 import { networkClient } from "./net/client";
 import type { S2CPlayerInfo } from "@/shared/types";
 
 /** Weapons with a model file in public/assets/weapons/<id>/model.glb (see CREDITS.md). */
 const SHIPPED_WEAPON_MODELS: ReadonlySet<WeaponId> = new Set<WeaponId>(["rifle", "sniper"]);
 
-type Mode = "title" | "playing" | "paused" | "buy" | "victory" | "gameover" | "roundSummary";
+type Mode = GameMode;
 
 const ARMOR_COST = 650;
 
@@ -639,6 +640,7 @@ class Game {
   private resetPlayerState(): void {
     const spawn = this.world.playerSpawn;
     setPlayerPosition(spawn.x, spawn.y, spawn.z);
+    setPlayerVelocity(0, 0, 0);
     this.playerPos.copy(spawn);
     this.yaw = 0; this.pitch = 0;
     this.fireCooldown = 0; this.reloadTimer = 0; this.grace = 2.2; this.weaponKick = 0;
@@ -972,14 +974,16 @@ private onBotKilled(botId: number): void {
     this.world.update(dt);
     this.effects.update(dt);
     this.handleActions();
-    stepPhysics(dt);
+    // A paused solo game (and the title and end screens) freezes physics and the round clock.
+    const simulate = shouldAdvanceSimulation(this.mode, this.networkMode);
+    if (simulate) stepPhysics(dt);
 
     if (this.bannerTimer > 0 && (this.bannerTimer -= dt) <= 0) $("round-banner").classList.remove("active");
     if (this.hitTimer > 0 && (this.hitTimer -= dt) <= 0) $("hitmarker").classList.remove("active");
     if (this.damageTimer > 0 && (this.damageTimer -= dt) <= 0) $("damage-flash").classList.remove("active");
 
     if (this.networkMode) this.roundManager.advanceClock(dt);
-    else this.roundManager.update(dt);
+    else if (simulate) this.roundManager.update(dt);
 
     if (this.mode === "title") {
       this.titleTime += dt * 0.09;
