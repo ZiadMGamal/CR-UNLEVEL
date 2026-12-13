@@ -236,10 +236,24 @@ if (probe) {
   if (pos && pos.y < -0.1) fail(`player fell through the floor (y=${pos.y.toFixed(3)})`);
 }
 
+// 3c) HUD layout: the mute button must sit clear of the ammo panel while playing and paused.
+async function checkMuteClearsAmmo(label) {
+  const boxes = await page.evaluate(() => {
+    const mute = document.getElementById("mute-btn")?.getBoundingClientRect();
+    const ammo = document.querySelector(".ammo-panel")?.getBoundingClientRect();
+    return mute && ammo ? { muteBottom: mute.bottom, ammoTop: ammo.top } : null;
+  });
+  if (!boxes) return;
+  const separate = boxes.muteBottom <= boxes.ammoTop - 6;
+  if (!separate) fail(`${label}: mute button (bottom ${boxes.muteBottom}) overlaps the ammo panel (top ${boxes.ammoTop})`);
+}
+await checkMuteClearsAmmo("playing");
+
 // 4) Gameplay screenshot + Esc pause + restart
 await page.screenshot({ path: join(SHOTS, "02-gameplay.png") });
 await page.keyboard.press("Escape");
 await page.waitForTimeout(300);
+await checkMuteClearsAmmo("paused");
 await page.screenshot({ path: join(SHOTS, "03-paused.png") });
 
 // 5) Zero console errors
