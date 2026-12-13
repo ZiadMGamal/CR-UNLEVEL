@@ -1,6 +1,19 @@
 import { useEffect, useRef } from 'react'
 import { startGame, stopGame } from '@/game/boot'
 
+/** Port `npm run dev:server` listens on (server/index.ts defaults PORT to 3001). */
+const DEFAULT_SERVER_PORT = 3001
+
+/**
+ * Where the multiplayer server is: VITE_MP_SERVER_URL when set at build time, otherwise the
+ * same host the page was loaded from, on the server's default port (works on localhost and LAN).
+ */
+function defaultServerUrl(): string {
+  const fromEnv = import.meta.env.VITE_MP_SERVER_URL as string | undefined
+  if (fromEnv) return fromEnv
+  return `${window.location.protocol}//${window.location.hostname}:${DEFAULT_SERVER_PORT}`
+}
+
 export default function Home() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
@@ -9,7 +22,7 @@ export default function Home() {
     const params = new URLSearchParams(window.location.search)
     const multiplayer = params.get("mp") === "1"
       ? {
-          serverUrl: params.get("server") || "http://localhost:31337",
+          serverUrl: params.get("server") || defaultServerUrl(),
           playerName: params.get("name") || "Player",
           room: params.get("room") || undefined,
         }

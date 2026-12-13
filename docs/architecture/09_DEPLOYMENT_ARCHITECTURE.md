@@ -57,8 +57,8 @@ flowchart TB
 | Variable | Consumer | Default | Notes |
 |---|---|---|---|
 | `PORT` | `server/index.ts` | `3001` | also settable by vitest/playwright to isolated ports |
-| `CLIENT_ORIGIN` | `server/index.ts` CORS | `*` | restrict in prod (08 §6) |
-| Client server URL | `Home.tsx` `?server=` param | `http://localhost:31337` | ⚠ mismatches server default (HIGH-4) |
+| `CLIENT_ORIGIN` | `server/index.ts` CORS (comma-separated list) | `http://localhost:3000,http://127.0.0.1:3000` | set to the real site origin in prod |
+| Client server URL | `Home.tsx` `?server=` param, else `VITE_MP_SERVER_URL` | page host on port `3001` | matches the server default |
 | Node version | Vite 7 requirement | ≥ 20.19 (or 22.12+) | audit env had 20.16 → warning observed |
 
 No `.env` files exist; nothing reads dotenv. Keep it that way until a second config knob
