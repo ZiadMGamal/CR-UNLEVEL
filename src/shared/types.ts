@@ -133,6 +133,15 @@ export interface S2CPlayerUpdated {
   updates: Partial<S2CPlayerInfo>;
 }
 
+/** Transforms of every player that moved since the last server tick, sent once per tick per room. */
+export interface S2CPlayerSnapshot {
+  type: "player_snapshot";
+  players: Array<{ playerId: string; position: { x: number; y: number; z: number }; rotation: number }>;
+}
+
+/** How often clients send continuous input and the server sends snapshots (Hz). */
+export const NET_TICK_RATE = 30;
+
 export interface S2CHostChanged {
   type: "host_changed";
   newHostId: string;
@@ -278,4 +287,4 @@ export type NetworkMessage = C2SCreateRoom | C2SJoinRoom | C2SLeaveRoom |
   S2CRoomClosed | S2CRoomList | S2CMatchStart | S2CRoundState |
   S2CPlayerSpawned | S2CPlayerDied | S2CPlayerRespawned |
   S2CShootValidated | S2CReloaded | S2CWeaponSwitched |
-  S2CScoreUpdate | S2CMatchOver | S2CChat | S2CConnectionStatus;
+  S2CScoreUpdate | S2CMatchOver | S2CChat | S2CPlayerSnapshot | S2CConnectionStatus;

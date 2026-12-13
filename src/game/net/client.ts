@@ -119,6 +119,11 @@ export class NetworkClient {
       case "player_updated":
         this.onPlayerUpdated?.(msg.playerId, msg.updates);
         break;
+      case "player_snapshot":
+        for (const entry of msg.players) {
+          this.onPlayerUpdated?.(entry.playerId, { position: entry.position, rotation: entry.rotation });
+        }
+        break;
       case "host_changed":
         this.onHostChanged?.(msg.newHostId);
         break;
