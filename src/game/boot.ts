@@ -155,7 +155,7 @@ class Game {
 
     // Initialize subsystems
     this.roundManager = new RoundManager(
-      { maxRounds: GAME.MAX_ROUNDS, winScore: Math.ceil(GAME.MAX_ROUNDS / 2) + 1 },
+      { maxRounds: GAME.MAX_ROUNDS, winScore: Math.floor(GAME.MAX_ROUNDS / 2) + 1 },
       (state) => this.onRoundStateChanged(state),
       (winner, reason) => this.onRoundEnded(winner, reason),
     );
