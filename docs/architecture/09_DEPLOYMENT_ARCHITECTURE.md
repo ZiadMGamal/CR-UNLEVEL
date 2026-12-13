@@ -28,10 +28,12 @@ Facts to respect (from `info.md` + `scripts/build-output.ts`):
 - Run builds sequentially; the plugin verifies files visible at build completion (not an
   atomic publish).
 - The >500 kB chunk warning for a Three.js bundle is expected, not a failure.
-- `npm run check` type-checks **client code only** (`tsconfig.json` references
-  `tsconfig.app.json` [include: src] + `tsconfig.node.json`). `server/index.ts` is not in
-  either include-set, and `tsconfig.server.json` is not referenced by the solution file —
-  the server is only type-checked implicitly when tsx/vitest imports it. (Audit MED-5.)
+- `npm run check` type-checks everything: `tsconfig.json` references `tsconfig.app.json`
+  (client, `src/`), `tsconfig.node.json` (Vite/Vitest config and `scripts/`),
+  `tsconfig.server.json` (`server/` plus what it imports from `src/`) and `tsconfig.e2e.json`
+  (Playwright tests and config).
+- `npm run build:server` bundles the server with esbuild into `dist/server/index.js`
+  (npm packages stay external), and `npm run start:server` runs it with plain `node`.
 
 ## 3. Runtime Topology (production, target minimal)
 
