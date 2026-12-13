@@ -42,7 +42,7 @@ mkdirSync(SHOTS, { recursive: true });
 // Must match <canvas id="..."> in src/pages/Home.tsx. Change both together.
 const CANVAS_ID = "game-canvas";
 
-const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".png": "image/png", ".json": "application/json", ".wasm": "application/wasm" };
+const MIME = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".png": "image/png", ".json": "application/json", ".wasm": "application/wasm", ".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".svg": "image/svg+xml", ".jpg": "image/jpeg", ".webp": "image/webp", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav" };
 
 const server = createServer(async (req, res) => {
   try {
@@ -70,8 +70,18 @@ const CANDIDATES = [
   process.env.CHROMIUM_PATH,
   "/opt/gchrome/opt/google/chrome/chrome",
   "/usr/bin/chromium-browser",
+  "/usr/bin/chromium",
   "/usr/bin/google-chrome",
-].filter(Boolean);
+  // Windows
+  process.env["PROGRAMFILES"] && join(process.env["PROGRAMFILES"], "Google/Chrome/Application/chrome.exe"),
+  process.env["PROGRAMFILES(X86)"] && join(process.env["PROGRAMFILES(X86)"], "Google/Chrome/Application/chrome.exe"),
+  process.env["PROGRAMFILES(X86)"] && join(process.env["PROGRAMFILES(X86)"], "Microsoft/Edge/Application/msedge.exe"),
+  process.env["PROGRAMFILES"] && join(process.env["PROGRAMFILES"], "Microsoft/Edge/Application/msedge.exe"),
+  process.env["LOCALAPPDATA"] && join(process.env["LOCALAPPDATA"], "Google/Chrome/Application/chrome.exe"),
+  // macOS
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+].filter((p) => p && (p === process.env.CHROMIUM_PATH || existsSync(p)));
 let browser;
 for (const exe of [null, ...CANDIDATES]) {
   try {
@@ -87,6 +97,7 @@ const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
 const consoleErrors = [];
 page.on("console", (m) => { if (m.type() === "error") consoleErrors.push(m.text()); });
 page.on("pageerror", (e) => consoleErrors.push(String(e)));
+page.on("response", (r) => { if (r.status() === 404) consoleErrors.push(`404 Not Found: ${r.url()}`); });
 
 await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle" });
 // The page boots through a React shell (src/main.tsx -> src/App.tsx -> src/pages/Home.tsx),
@@ -202,6 +213,13 @@ if (probe) {
   if (dD && dD.dx <= 0.05) fail(`D did not move right (dx=${dD?.dx.toFixed(3)}) — direction mapping looks reversed`);
 } else {
   console.warn("WARN: window.__gameProbe not injected, skipping direction assertions (expose a player-coordinate probe in src/game/boot.ts)");
+}
+
+// 3b) Floor integrity: after a second of play the player must still be standing on the ground.
+if (probe) {
+  await page.waitForTimeout(1000);
+  const pos = await playerPos();
+  if (pos && pos.y < -0.1) fail(`player fell through the floor (y=${pos.y.toFixed(3)})`);
 }
 
 // 4) Gameplay screenshot + Esc pause + restart

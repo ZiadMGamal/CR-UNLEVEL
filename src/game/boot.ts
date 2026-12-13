@@ -17,8 +17,12 @@ import { moveDirection } from "../shared/movement";
 import { BODY_BOTTOM_Y, BODY_RADIUS, BODY_TOP_Y, HEAD_CENTER_Y, HEAD_RADIUS } from "../shared/hitscan";
 import { initPhysics, createPlayerCapsule, createPlayerCapsuleAsync, getPlayerPosition, setPlayerPosition, movePlayer, jumpPlayer, isPlayerGrounded, raycast, stepPhysics, addStaticWorldColliders, disposePhysics, getPhysicsGeneration } from "./systems/collision";
 import { BotManager } from "./ai/bot";
+import { eyePosition, viewDirection, SPAWN_CLEARANCE } from "./systems/aim";
 import { networkClient } from "./net/client";
 import type { S2CPlayerInfo } from "@/shared/types";
+
+/** Weapons with a model file in public/assets/weapons/<id>/model.glb (see CREDITS.md). */
+const SHIPPED_WEAPON_MODELS: ReadonlySet<WeaponId> = new Set<WeaponId>(["rifle", "sniper"]);
 
 type Mode = "title" | "playing" | "paused" | "buy" | "victory" | "gameover" | "roundSummary";
 
@@ -465,7 +469,21 @@ class Game {
   private weaponModels: Map<WeaponId, THREE.Group> = new Map();
 
   private async loadWeapons(): Promise<void> {
-    await Promise.all((["pistol", "rifle", "sniper"] as WeaponId[]).map(async (id) => {
+    const all: WeaponId[] = ["pistol", "rifle", "sniper"];
+    const markLoaded = () => {
+      this.loadedAssets++;
+      if (this.loadedAssets === all.length) window.__ASSETS_READY__ = true;
+    };
+    // Only fetch the models that ship in public/assets/weapons; the rest are built locally,
+    // so a missing file never shows up as a 404 in the console.
+    for (const id of all) {
+      if (SHIPPED_WEAPON_MODELS.has(id)) continue;
+      const local = this.makeFallbackWeapon(id);
+      this.weaponModels.set(id, local);
+      this.weaponRig.add(local);
+      markLoaded();
+    }
+    await Promise.all(all.filter((id) => SHIPPED_WEAPON_MODELS.has(id)).map(async (id) => {
       try {
         const url = new URL(`assets/weapons/${id}/model.glb`, document.baseURI).href;
         const gltf = await new GLTFLoader().loadAsync(url);
@@ -484,15 +502,13 @@ class Game {
         this.weaponModels.set(id, placement);
         this.weaponRig.add(placement);
         this.weaponSystem.getWeapon(id);
-        this.loadedAssets++;
-        if (this.loadedAssets === 3) window.__ASSETS_READY__ = true;
+        markLoaded();
       } catch (error) {
         console.warn(`Weapon asset ${id} unavailable; using local fallback`, error);
         const fallback = this.makeFallbackWeapon(id);
         this.weaponModels.set(id, fallback);
         this.weaponRig.add(fallback);
-        this.loadedAssets++;
-        if (this.loadedAssets === 3) window.__ASSETS_READY__ = true;
+        markLoaded();
       }
     }));
   }
@@ -757,10 +773,9 @@ class Game {
     this.shots++;
     this.fireCooldown = spec.interval;
 
-    _origin.copy(getPlayerPosition() || this.playerPos);
-    _origin.y -= 0.03;
-    const cp = Math.cos(this.pitch);
-    _direction.set(-Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp);
+    // Shots start at the eye, where the camera is, so the crosshair matches the impact point.
+    eyePosition(_origin, getPlayerPosition() || this.playerPos);
+    viewDirection(_direction, this.yaw, this.pitch);
 
     let spread = spec.spread + this.playerSpeed * spec.moveSpread * 0.16 + this.weaponKick * 0.012;
     if (this.aiming) spread *= this.currentWeapon === "sniper" ? 0.08 : 0.45;
@@ -1069,8 +1084,8 @@ private onBotKilled(botId: number): void {
 
   private updateCamera(dt: number): void {
     const bobY = Math.abs(Math.sin(this.bob)) * Math.min(0.035, this.playerSpeed * 0.005);
-    const pos = getPlayerPosition() || this.playerPos;
-    this.camera.position.set(pos.x, pos.y + GAME.PLAYER_EYE_HEIGHT + bobY, pos.z);
+    eyePosition(this.camera.position, getPlayerPosition() || this.playerPos);
+    this.camera.position.y += bobY;
     this.camera.rotation.order = "YXZ";
     this.camera.rotation.y = this.yaw;
     this.camera.rotation.x = this.pitch;
@@ -1184,6 +1199,7 @@ export async function startGame(canvas: HTMLCanvasElement, multiplayer?: { serve
   // A stopGame()/startGame() happened while WASM was loading: this session is stale.
   if (!ready || activeGame !== game || gen !== getPhysicsGeneration()) return;
   addStaticWorldColliders(MAP_BLOCKS, GAME.MAP_X, GAME.MAP_Z);
-  await createPlayerCapsuleAsync({ x: 0, y: GAME.PLAYER_HEIGHT, z: 13.5 }, GAME.PLAYER_RADIUS, GAME.PLAYER_HEIGHT);
+  // The body translation is the player's feet, so spawn on the floor (see world.playerSpawn).
+  await createPlayerCapsuleAsync({ x: 0, y: SPAWN_CLEARANCE, z: 13.5 }, GAME.PLAYER_RADIUS, GAME.PLAYER_HEIGHT);
 }
 export function stopGame(): void { activeGame?.dispose(); activeGame = null; }
