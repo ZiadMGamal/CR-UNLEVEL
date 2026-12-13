@@ -1,5 +1,4 @@
 import { useEffect, useRef } from 'react'
-import { startGame, stopGame } from '@/game/boot'
 
 /** Port `npm run dev:server` listens on (server/index.ts defaults PORT to 3001). */
 const DEFAULT_SERVER_PORT = 3001
@@ -27,8 +26,19 @@ export default function Home() {
           room: params.get("room") || undefined,
         }
       : undefined
-    void startGame(canvas, multiplayer)
-    return () => stopGame()
+    // The game (Three.js, Rapier, Socket.IO) is loaded as its own chunks after the page shell,
+    // so the first download stays small (BUG-029).
+    let cancelled = false
+    let stop: (() => void) | null = null
+    void import('@/game/boot').then((game) => {
+      if (cancelled) return
+      stop = game.stopGame
+      void game.startGame(canvas, multiplayer)
+    })
+    return () => {
+      cancelled = true
+      stop?.()
+    }
   }, [])
 
   return (

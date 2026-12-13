@@ -92,13 +92,13 @@ deliberate template contract (`info.md`).
 | Vite | 7.x | dev server + bundler | fast HMR; custom `gameBuildOutput` plugin verifies build output (`scripts/build-output.ts`) |
 | React 19 + react-router 7 | — | DOM shell only | template parity (`info.md`); no game state in React |
 | Three.js | 0.180 | rendering | procedural map, shadowed lighting, GLB weapon models, Raycaster hit detection |
-| @dimforge/rapier3d-compat | 0.17.3 | player capsule physics, raycasts | WASM physics; compat build loads `public/rapier_wasm3d_bg.wasm` |
+| @dimforge/rapier3d-compat | 0.17.3 | player capsule physics, raycasts | WASM physics; the compat build embeds its WASM, loaded as the lazy `rapier` chunk |
 | Socket.IO | 4.8 | multiplayer transport | rooms, reconnect semantics, single `message` channel |
 | Vitest | 3.x | unit + server-integration tests | node environment, `src/**/*.test.ts` |
 | Playwright | 1.56 | e2e + smoke self-check | `tests/multiplayer.e2e.ts`, `scripts/verify-game.mjs` |
 | tsx | 4.x | run TS server in dev | `npm run dev:server` |
 | concurrently | 9.x | run client+server | `npm run dev:all` |
-| phaser, lucide-react, gltf-transform, meshoptimizer, sharp | preinstalled | **phaser/lucide-react unused** (verified: no imports); gltf-transform/meshoptimizer/sharp were asset pipeline tools | leftover template deps |
+| gltf-transform, meshoptimizer, sharp | preinstalled | asset pipeline tools (phaser and lucide-react were unused and have been removed) | leftover template deps |
 
 ## 7. Out Of Scope / Not In The Product
 

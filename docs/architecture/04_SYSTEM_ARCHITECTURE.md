@@ -24,7 +24,7 @@ flowchart LR
     subgraph Browser["Browser (SPA, static)"]
         RS["React shell<br/>main.tsx / App.tsx / Home.tsx<br/>canvas + HUD DOM"]
         GC["Game core (imperative)<br/>boot.ts → engine/world/bots/effects/audio"]
-        PH["Rapier WASM<br/>public/rapier_wasm3d_bg.wasm"]
+        PH["Rapier WASM<br/>(embedded in the rapier chunk)"]
         NC["NetworkClient<br/>net/client.ts"]
         LS[("localStorage<br/>high score")]
     end

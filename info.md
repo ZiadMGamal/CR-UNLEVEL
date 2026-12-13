@@ -32,7 +32,7 @@ in place as the mount point.
 
 ## Pre-installed dependencies (usable via npm install, no on-the-spot downloads)
 
-- `three` (+ `@types/three`) — 3D rendering (the default direction; if 2D is explicitly wanted, `phaser` is also pre-installed)
+- `three` (+ `@types/three`) — 3D rendering
 - `@dimforge/rapier3d-compat` — physics engine
 - `phaser` — 2D engine (fallback)
 - `vite` + `typescript` + `react/react-dom` + `react-router` + `@vitejs/plugin-react` — build and UI shell
