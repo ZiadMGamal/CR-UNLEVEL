@@ -11,7 +11,7 @@ import { highScore } from "./storage";
 import { RoundManager, type RoundState } from "./systems/round";
 import { EconomyManager } from "./systems/economy";
 import { TeamManager } from "./systems/team";
-import { WeaponSystem } from "./systems/weapons";
+import { WeaponSystem, ReloadTimer } from "./systems/weapons";
 import { applyDamage, type HitRegion, type DamageConfig } from "./systems/damage";
 import { moveDirection } from "../shared/movement";
 import { BODY_BOTTOM_Y, BODY_RADIUS, BODY_TOP_Y, HEAD_CENTER_Y, HEAD_RADIUS } from "../shared/hitscan";
@@ -127,9 +127,11 @@ class Game {
   private currentWeapon: WeaponId = "pistol";
   private triggerHeld = false;
   private triggerPressed = false;
+  /** Trigger state sampled this frame (held or tapped), sent to the server. */
+  private fireInputThisFrame = false;
   private aiming = false;
   private fireCooldown = 0;
-  private reloadTimer = 0;
+  private readonly reloading = new ReloadTimer();
   private weaponKick = 0;
   private bob = 0;
   private stepTimer = 0;
@@ -643,7 +645,7 @@ class Game {
     setPlayerVelocity(0, 0, 0);
     this.playerPos.copy(spawn);
     this.yaw = 0; this.pitch = 0;
-    this.fireCooldown = 0; this.reloadTimer = 0; this.grace = 2.2; this.weaponKick = 0;
+    this.fireCooldown = 0; this.reloading.cancel(); this.grace = 2.2; this.weaponKick = 0;
     this.health = 100;
     if (this.diedThisRound) {
       // Gear bought for a round is lost on death; survivors keep armor and weapons.
@@ -748,7 +750,8 @@ class Game {
   private switchWeapon(id: WeaponId): void {
     if (!this.weaponSystem.getWeapon(id).owned) return;
     this.currentWeapon = id;
-    this.reloadTimer = 0;
+    // Switching cancels a reload in progress; the magazine is only filled when a reload finishes.
+    this.reloading.cancel();
     this.fireCooldown = 0.25;
     this.aiming = false;
     this.weaponModels.forEach((model, key) => { model.visible = key === id; });
@@ -758,8 +761,7 @@ class Game {
   }
 
   private reload(): void {
-    if (this.weaponSystem.reload()) {
-      this.reloadTimer = WEAPONS[this.currentWeapon].reload;
+    if (this.reloading.start(this.weaponSystem, WEAPONS[this.currentWeapon].reload)) {
       this.aiming = false;
       this.audio.reload();
     }
@@ -768,7 +770,7 @@ class Game {
 
   private fire(): void {
     const spec = WEAPONS[this.currentWeapon];
-    if (this.fireCooldown > 0 || this.reloadTimer > 0 || this.roundManager.stateName !== "active") return;
+    if (this.fireCooldown > 0 || this.reloading.active || this.roundManager.stateName !== "active") return;
     if (!this.weaponSystem.hasAmmo()) { this.audio.dry(); this.fireCooldown = 0.28; return; }
 
     this.weaponSystem.consumeAmmo();
@@ -967,6 +969,7 @@ private onBotKilled(botId: number): void {
     if (this.input.consumeAction("KeyR")) { this.reloadRequested = true; this.reload(); }
     if (this.input.consumeAction("Digit1")) this.switchWeapon("rifle");
     if (this.input.consumeAction("Digit2")) this.switchWeapon("sniper");
+    if (this.input.consumeAction("Digit3")) this.switchWeapon("pistol");
   }
 
   private update(dt: number): void {
@@ -1010,17 +1013,9 @@ private onBotKilled(botId: number): void {
     this.grace = Math.max(0, this.grace - dt);
     this.weaponKick = Math.max(0, this.weaponKick - dt * 2.7);
 
-    if (this.reloadTimer > 0) {
-      this.reloadTimer -= dt;
-      if (this.reloadTimer <= 0) {
-        const w = WEAPONS[this.currentWeapon];
-        const needed = w.magazine - this.weaponSystem.getCurrentAmmo().magazine;
-        const moved = Math.min(needed, this.weaponSystem.getCurrentAmmo().reserve);
-        const ammo = this.weaponSystem.getCurrentAmmo();
-        ammo.magazine += moved;
-        ammo.reserve -= moved;
-        this.audio.sfx("pickup");
-      }
+    if (this.reloading.update(this.weaponSystem, dt)) {
+      this.audio.sfx("pickup");
+      this.updateUI();
     }
 
     const mx = this.input.moveX;
@@ -1048,7 +1043,11 @@ private onBotKilled(botId: number): void {
       if (isPlayerGrounded()) jumpPlayer(GAME.JUMP_SPEED);
     }
 
-    if (this.triggerHeld || this.triggerPressed) {
+    // Read the trigger once per frame, before the press flag is cleared, so the network input
+    // carries a quick tap too. The server applies the same semi-automatic rule (triggerFires).
+    const triggerDown = this.triggerHeld || this.triggerPressed;
+    this.fireInputThisFrame = triggerDown;
+    if (triggerDown) {
       if (WEAPONS[this.currentWeapon].automatic || this.triggerPressed) this.fire();
     }
     this.triggerPressed = false;
@@ -1063,7 +1062,7 @@ private onBotKilled(botId: number): void {
         moveZ: this.input.moveZ,
         yaw: this.yaw,
         pitch: this.pitch,
-        fire: this.triggerHeld || this.triggerPressed,
+        fire: this.fireInputThisFrame,
         aim: this.aiming,
         reload: this.reloadRequested,
         switchWeapon: this.currentWeapon,
@@ -1152,7 +1151,7 @@ private onBotKilled(botId: number): void {
     $("weapon-name").textContent = w.name;
     $("ammo").textContent = String(ammo.magazine);
     $("reserve").textContent = String(ammo.reserve);
-    $("reload-label").textContent = this.reloadTimer > 0 ? "جارٍ التلقيم…" : ammo.magazine === 0 ? "R للتلقيم" : "";
+    $("reload-label").textContent = this.reloading.active ? "جارٍ التلقيم…" : ammo.magazine === 0 ? "R للتلقيم" : "";
     const gap = 7 + this.weaponKick * 9 + this.playerSpeed * 0.8;
     $("crosshair").style.setProperty("--gap", `${gap.toFixed(1)}px`);
     if (this.mode === "buy") this.updateBuyUI();

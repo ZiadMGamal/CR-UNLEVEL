@@ -296,4 +296,36 @@ describe("SANDLINE multiplayer combat, respawn and weapons", () => {
     const missB = await b.waitFor("shoot_validated");
     expect(missB.hit).toBe(false);
   });
+  it("semi-automatic fire needs a fresh press and reloads take time (BUG-024)", async () => {
+    await startMatchInRoom("Trigger Room", "Alpha", "Beta");
+    await a.waitForRoundState("active");
+    const input = (extra: Record<string, unknown>) => a.emit({
+      type: "player_input", moveX: 0, moveZ: 0, yaw: 0, pitch: 0, fire: false, aim: false,
+      reload: false, switchWeapon: undefined, jump: false, timestamp: Date.now(), ...extra,
+    });
+
+    // Press: one pistol shot.
+    input({ fire: true });
+    const first = await a.waitFor("shoot_validated");
+    // Still held after the fire interval: the semi-automatic pistol does not fire again.
+    await new Promise((r) => setTimeout(r, 250));
+    input({ fire: true });
+    await a.expectNo("shoot_validated", 400);
+    // Release and press again: a second shot.
+    input({ fire: false });
+    input({ fire: true });
+    const second = await a.waitFor("shoot_validated");
+    expect(second.ammo).toBe(first.ammo - 1);
+    input({ fire: false });
+
+    // Reloading does not refill the magazine at once...
+    input({ reload: true });
+    input({});
+    await a.expectNo("reloaded", 600);
+    // ...only after the pistol's 1.4 s reload time.
+    await new Promise((r) => setTimeout(r, 1000));
+    input({});
+    const reloaded = await a.waitFor("reloaded");
+    expect(reloaded.ammo).toBe(12);
+  });
 });

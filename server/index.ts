@@ -20,6 +20,7 @@ import type {
 import { applyDamage } from "../src/game/systems/damage";
 import { GAME, WEAPONS, EQUIPMENT, ATTACKER_SPAWNS, DEFENDER_SPAWNS, MAP_BLOCKS } from "../src/game/config";
 import { moveDirection, moveCircleAgainstBoxes } from "../src/shared/movement";
+import { triggerFires } from "../src/shared/firing";
 import { rayBlockDistance, rayPlayerHit } from "../src/shared/hitscan";
 
 const PORT = Number(process.env.PORT || 3001);
@@ -113,6 +114,10 @@ interface RoomPlayer {
   disconnectedAt: number | null;
   deathTime: number | null;
   _lastShotTime?: number;
+  /** When the reload in progress finishes (ms since epoch), or null when not reloading. */
+  reloadEndsAt: number | null;
+  /** Whether the trigger was down in the previous input, for the semi-automatic rule. */
+  fireHeld: boolean;
   /** Weapons this player has bought (or starts with) this life. */
   owned: Set<WeaponId>;
   /** Saved magazine/reserve for every owned weapon that is not currently in hand. */
@@ -144,6 +149,7 @@ function refillAmmo(p: RoomPlayer): void {
 function equipWeapon(p: RoomPlayer, id: WeaponId): boolean {
   if (!p.owned.has(id)) return false;
   if (id === p.weapon) return true;
+  p.reloadEndsAt = null; // switching cancels a reload; nothing is refilled
   p.weaponAmmo[p.weapon] = { ammo: p.ammo, reserve: p.reserve };
   const saved = p.weaponAmmo[id];
   p.weapon = id;
@@ -329,6 +335,8 @@ function spawnPlayersForRound(room: Room): void {
     p.health = 100;
     p.alive = true;
     p.deathTime = null;
+    p.reloadEndsAt = null;
+    p.fireHeld = false;
     if (!survived) {
       // Players who died lose their purchases, like in round-based shooters.
       p.armor = 0;
@@ -551,6 +559,8 @@ function handleCreateRoom(socket: Socket, data: C2SCreateRoom): void {
     deathTime: null,
     owned: new Set<WeaponId>(["pistol", "knife"]),
     weaponAmmo: {},
+    reloadEndsAt: null,
+    fireHeld: false,
   };
   room.players.set(playerId, player);
 
@@ -619,6 +629,8 @@ function handleJoinRoom(socket: Socket, data: C2SJoinRoom): void {
     deathTime: null,
     owned: new Set<WeaponId>(["pistol", "knife"]),
     weaponAmmo: {},
+    reloadEndsAt: null,
+    fireHeld: false,
   };
   room.players.set(playerId, player);
   room.lastActivity = Date.now();
@@ -788,12 +800,18 @@ function handlePlayerInput(socket: Socket, data: C2SPlayerInput): void {
     updates: { position: { ...p.position }, rotation: p.rotation },
   } as any);
 
-  if (data.fire && live) {
+  finishReloadIfDue(room, p, now);
+
+  // Semi-automatic weapons fire once per trigger press, however long it is held.
+  const firing = data.fire === true;
+  const shoots = triggerFires(WEAPONS[p.weapon].automatic, firing, p.fireHeld);
+  p.fireHeld = firing;
+  if (shoots && live) {
     handlePlayerFire(room, p, data.yaw, pitch);
   }
 
   if (data.reload && live) {
-    handlePlayerReload(room, p);
+    startPlayerReload(p, now);
   }
 
   // Only weapons the player owns can be equipped, and switching never refills ammo.
@@ -811,6 +829,7 @@ function handlePlayerInput(socket: Socket, data: C2SPlayerInput): void {
 function handlePlayerFire(room: Room, shooter: RoomPlayer, yaw: number, pitch: number): void {
   const spec = WEAPONS[shooter.weapon];
   const now = Date.now();
+  if (shooter.reloadEndsAt !== null) return; // no shooting mid-reload
   const lastShot = (shooter as any)._lastShotTime || 0;
   if (now - lastShot < spec.interval * 1000) return;
   (shooter as any)._lastShotTime = now;
@@ -894,6 +913,19 @@ function handlePlayerFire(room: Room, shooter: RoomPlayer, yaw: number, pitch: n
       ammo: shooter.ammo,
     } as any);
   }
+}
+
+/** Starts a timed reload; the magazine is only refilled when it finishes (see finishReloadIfDue). */
+function startPlayerReload(player: RoomPlayer, now: number): void {
+  const spec = WEAPONS[player.weapon];
+  if (player.reloadEndsAt !== null || player.ammo >= spec.magazine || player.reserve <= 0) return;
+  player.reloadEndsAt = now + spec.reload * 1000;
+}
+
+function finishReloadIfDue(room: Room, player: RoomPlayer, now: number): void {
+  if (player.reloadEndsAt === null || now < player.reloadEndsAt) return;
+  player.reloadEndsAt = null;
+  handlePlayerReload(room, player);
 }
 
 function handlePlayerReload(room: Room, player: RoomPlayer): void {
