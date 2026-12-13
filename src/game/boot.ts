@@ -13,6 +13,7 @@ import { EconomyManager } from "./systems/economy";
 import { TeamManager } from "./systems/team";
 import { WeaponSystem } from "./systems/weapons";
 import { applyDamage, type HitRegion, type DamageConfig } from "./systems/damage";
+import { moveDirection } from "../shared/movement";
 import { initPhysics, createPlayerCapsule, createPlayerCapsuleAsync, getPlayerPosition, setPlayerPosition, movePlayer, jumpPlayer, isPlayerGrounded, raycast, stepPhysics, addStaticWorldColliders, disposePhysics, getPhysicsGeneration } from "./systems/collision";
 import { BotManager } from "./ai/bot";
 import { networkClient } from "./net/client";
@@ -1008,14 +1009,10 @@ private onBotKilled(botId: number): void {
     const speed = (sprint ? GAME.SPRINT_SPEED : GAME.WALK_SPEED) * (this.aiming ? 0.7 : 1);
 
     if (magnitude > 0.01) {
-      const nx = mx / Math.max(1, magnitude);
-      const nz = mz / Math.max(1, magnitude);
-      const fx = -Math.sin(this.yaw);
-      const fz = -Math.cos(this.yaw);
-      const rx = Math.cos(this.yaw);
-      const rz = -Math.sin(this.yaw);
-      const vx = (rx * nx + fx * nz) * speed;
-      const vz = (rz * nx + fz * nz) * speed;
+      // Shared with the server so both move the player identically.
+      const dir = moveDirection(this.yaw, mx, mz);
+      const vx = dir.x * speed;
+      const vz = dir.z * speed;
       movePlayer(vx, 0, vz);
       this.playerSpeed = speed;
       this.bob += dt * speed * 1.7;

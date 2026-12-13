@@ -17,7 +17,8 @@ import type {
   S2CPlayerInfo, S2CRoomInfo,
 } from "../src/shared/types";
 import { applyDamage } from "../src/game/systems/damage";
-import { GAME, WEAPONS, EQUIPMENT, ATTACKER_SPAWNS, DEFENDER_SPAWNS } from "../src/game/config";
+import { GAME, WEAPONS, EQUIPMENT, ATTACKER_SPAWNS, DEFENDER_SPAWNS, MAP_BLOCKS } from "../src/game/config";
+import { moveDirection, moveCircleAgainstBoxes } from "../src/shared/movement";
 
 const PORT = Number(process.env.PORT || 3001);
 const MAX_ROOMS = 100;
@@ -25,6 +26,8 @@ const ROOM_CODE_LENGTH = 6;
 const TICK_RATE = 30;
 const SERVER_MOVE_SPEED = 5.4;
 const MAX_POSITION_DELTA = 10;
+/** Longest gap between two inputs that still counts as continuous movement (idle players resume normally). */
+const MAX_INPUT_DT = 0.1;
 /** Reads a non-negative number from the environment (lets tests shorten the round timers). */
 function envNumber(name: string, fallback: number): number {
   const raw = process.env[name];
@@ -694,26 +697,21 @@ function handlePlayerInput(socket: Socket, data: C2SPlayerInput): void {
 
   const now = Date.now();
   room.lastActivity = now;
-  const dt = (now - p.lastInputTime) / 1000;
+  // Clamp the step so a player who stood still for a while is not treated as teleporting.
+  const dt = Math.min(MAX_INPUT_DT, Math.max(0, (now - p.lastInputTime) / 1000));
   p.lastInputTime = now;
 
-  const speed = Math.abs(data.moveX) + Math.abs(data.moveZ);
-  if (!(speed <= 1.5) || !(Math.abs(data.moveX) <= 1) || !(Math.abs(data.moveZ) <= 1)) {
+  // Each axis is in [-1, 1]; diagonals (W+D etc.) are valid and get normalized below.
+  if (!(Math.abs(data.moveX) <= 1) || !(Math.abs(data.moveZ) <= 1)) {
     sendToSocket(socket.id, { type: "error", message: "Invalid movement" } as any);
     return;
   }
 
-  const moveDist = SERVER_MOVE_SPEED * dt * speed;
-  if (!(moveDist <= MAX_POSITION_DELTA)) {
-    sendToSocket(socket.id, { type: "error", message: "Movement too fast" } as any);
-    return;
-  }
-
-  const angle = data.yaw;
-  const dx = Math.sin(angle) * data.moveX * moveDist;
-  const dz = Math.cos(angle) * data.moveZ * moveDist;
-  p.position.x += dx;
-  p.position.z += dz;
+  // Same basis vectors as the client (and handlePlayerFire): forward = (-sin yaw, -cos yaw).
+  const dir = moveDirection(data.yaw, data.moveX, data.moveZ);
+  const moveDist = SERVER_MOVE_SPEED * dt;
+  if (!(moveDist <= MAX_POSITION_DELTA)) return;
+  moveCircleAgainstBoxes(p.position, dir.x * moveDist, dir.z * moveDist, GAME.PLAYER_RADIUS, MAP_BLOCKS, GAME.MAP_X, GAME.MAP_Z);
   p.rotation = data.yaw;
   p.lastPosition = { ...p.position };
 
