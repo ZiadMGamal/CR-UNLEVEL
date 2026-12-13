@@ -16,7 +16,7 @@ import type {
   S2CWeaponSwitched, S2CScoreUpdate, S2CMatchOver, S2CConnectionStatus,
   S2CPlayerInfo, S2CRoomInfo,
 } from "../src/shared/types";
-import { calculateDamage } from "../src/game/systems/damage";
+import { applyDamage } from "../src/game/systems/damage";
 import { WEAPONS, EQUIPMENT, ATTACKER_SPAWNS, DEFENDER_SPAWNS } from "../src/game/config";
 
 const PORT = Number(process.env.PORT || 3001);
@@ -604,9 +604,10 @@ function handlePlayerFire(room: Room, shooter: RoomPlayer, yaw: number, pitch: n
 
   if (hitTarget) {
     const dmg = headshot ? spec.headDamage : spec.damage;
-    const result = calculateDamage(dmg, headshot ? "head" : "torso", hitTarget.armor, false);
-    hitTarget.armor = result.remainingArmor;
-    hitTarget.health = result.remainingHealth;
+    // Subtract from the victim's current health; never recompute it from a full 100.
+    const result = applyDamage(hitTarget.health, hitTarget.armor, dmg, headshot ? "head" : "torso", false);
+    hitTarget.armor = result.armor;
+    hitTarget.health = result.health;
 
     if (result.killed) {
       hitTarget.alive = false;
@@ -651,7 +652,7 @@ function handlePlayerFire(room: Room, shooter: RoomPlayer, yaw: number, pitch: n
       hit: true,
       targetId: hitTarget.id,
       headshot,
-      damage: result.damage,
+      damage: result.damageDealt,
       ammo: shooter.ammo,
     } as any);
   } else {
