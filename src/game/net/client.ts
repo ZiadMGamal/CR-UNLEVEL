@@ -3,6 +3,7 @@
  * Connects to the server, sends player input, receives authoritative state.
  */
 
+import { TEST_HOOKS_ENABLED } from "../testHooks";
 import { io, type Socket } from "socket.io-client";
 import type {
   NetworkMessage, S2CPlayerInfo, S2CRoomInfo, TeamId, WeaponId, RoundState,
@@ -253,6 +254,7 @@ export class NetworkClient {
 export const networkClient = new NetworkClient();
 
 // Test/dev hook: allow browser automation to drive the multiplayer client.
-if (typeof window !== "undefined") {
+// Only in dev and e2e builds, never in a production bundle (BUG-039).
+if (typeof window !== "undefined" && TEST_HOOKS_ENABLED) {
   (window as any).__networkClient = networkClient;
 }

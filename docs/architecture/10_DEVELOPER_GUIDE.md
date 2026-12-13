@@ -19,6 +19,7 @@ Useful scripts (all verified in `package.json`):
 | `npm run dev:all` | both at once |
 | `npm run check` | `tsc -b` — **client types only** (server is excluded, see §8) |
 | `npm run build` | `tsc -b && vite build` → `dist/` with output verification |
+| `npm run build:e2e` | Same build with `.env.e2e` (`VITE_E2E_HOOKS=true`): keeps the `window.__gameTest` / `__gameDebug` / `__networkClient` automation hooks for Playwright. Never ship it; `npm run build` leaves them out |
 | `npm run preview` | serve the built client (static) |
 | `npm run test` | vitest: unit + real-socket MP tests (ports 31337/31338) |
 | `npm run verify` | Playwright smoke self-check against `dist/` (build first!) |

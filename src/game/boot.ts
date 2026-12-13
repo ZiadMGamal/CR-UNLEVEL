@@ -20,6 +20,7 @@ import { eyePosition, viewDirection, SPAWN_CLEARANCE } from "./systems/aim";
 import { shouldAdvanceSimulation, type GameMode } from "./systems/simulation";
 import { networkClient } from "./net/client";
 import { removeAndDispose } from "./systems/disposal";
+import { TEST_HOOKS_ENABLED } from "./testHooks";
 import { BOT_ROLE_LABELS, fallbackWeaponShape, killfeedEntry, renderKillfeedItem } from "./ui/hud";
 import { NET_TICK_RATE, type S2CPlayerInfo } from "@/shared/types";
 
@@ -192,21 +193,25 @@ class Game {
     this.loop.start();
     void this.loadWeapons();
     window.__gameProbe = () => ({ x: this.playerPos.x, y: this.playerPos.y, z: this.playerPos.z });
-    window.__gameDebug = () => {
-      const model = this.getWeaponModel();
-      const box = model ? new THREE.Box3().setFromObject(model) : null;
-      const center = box ? box.getCenter(new THREE.Vector3()).toArray() : [];
-      const size = box ? box.getSize(new THREE.Vector3()).toArray() : [];
-      return { mode: this.mode, health: this.health, armor: this.armor, credits: this.credits, round: this.roundManager.roundNumber, enemies: this.botManager.getAliveCount(), calls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles, fps: Math.round(this.fps), assets: this.loadedAssets, lastShot: this.lastShot, weapon: { present: !!model, visible: !!model?.visible, center, size } };
-    };
-    window.__gameTest = {
-      start: () => this.beginMatch(),
-      busy: () => { this.beginMatch(); this.updateUI(); },
-      target: () => { const bots = this.botManager.getBots(); const e = bots.find((bot) => bot.isAlive); if (e) { this.yaw = 0; this.pitch = -0.15; e.getGroup().position.set(this.playerPos.x, 0, this.playerPos.z - 3); } },
-      winRound: () => { for (const b of this.botManager.getBots()) if (b.isAlive) b.takeDamage(999); },
-      loseRound: () => { this.grace = 0; this.damagePlayer(999); },
-      end: (victory) => { this.kills = victory ? 2 : 0; this.endMatch(); },
-    };
+    // The hooks below can win rounds or end the match, so they only exist in dev and
+    // e2e builds (BUG-039). __gameProbe above only reads the player's position.
+    if (TEST_HOOKS_ENABLED) {
+      window.__gameDebug = () => {
+        const model = this.getWeaponModel();
+        const box = model ? new THREE.Box3().setFromObject(model) : null;
+        const center = box ? box.getCenter(new THREE.Vector3()).toArray() : [];
+        const size = box ? box.getSize(new THREE.Vector3()).toArray() : [];
+        return { mode: this.mode, health: this.health, armor: this.armor, credits: this.credits, round: this.roundManager.roundNumber, enemies: this.botManager.getAliveCount(), calls: this.renderer.info.render.calls, triangles: this.renderer.info.render.triangles, fps: Math.round(this.fps), assets: this.loadedAssets, lastShot: this.lastShot, weapon: { present: !!model, visible: !!model?.visible, center, size } };
+      };
+      window.__gameTest = {
+        start: () => this.beginMatch(),
+        busy: () => { this.beginMatch(); this.updateUI(); },
+        target: () => { const bots = this.botManager.getBots(); const e = bots.find((bot) => bot.isAlive); if (e) { this.yaw = 0; this.pitch = -0.15; e.getGroup().position.set(this.playerPos.x, 0, this.playerPos.z - 3); } },
+        winRound: () => { for (const b of this.botManager.getBots()) if (b.isAlive) b.takeDamage(999); },
+        loseRound: () => { this.grace = 0; this.damagePlayer(999); },
+        end: (victory) => { this.kills = victory ? 2 : 0; this.endMatch(); },
+      };
+    }
 
     // Multiplayer setup
     if (multiplayer) {
@@ -404,7 +409,7 @@ class Game {
 
     const params = new URLSearchParams(location.search);
     if (params.get("state") === "play") this.beginMatch();
-    if (params.get("state") === "busy") window.__gameTest.busy();
+    if (params.get("state") === "busy") window.__gameTest?.busy();
   }
 
   private on<T extends Event>(target: Window | Document | HTMLElement, type: string, fn: (event: T) => void, options?: AddEventListenerOptions): void {
