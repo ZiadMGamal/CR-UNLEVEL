@@ -65,8 +65,8 @@ export default function Home() {
           <div className="modal wide">
             <div className="modal-head"><div><small id="buy-kicker">مرحلة التجهيز</small><h2 id="buy-title">استعد للجولة التالية</h2><p id="round-result">اختر معداتك بحكمة.</p></div><div className="buy-balance"><small>الرصيد المتاح</small><strong id="buy-credits">$800</strong></div></div>
             <div className="buy-grid">
-              <button className="buy-card" data-buy="rifle" type="button"><span className="slot">01</span><div className="weapon-icon rifle-icon"></div><h3>AR-4</h3><p>بندقية آلية متوازنة للمدى القريب والمتوسط.</p><footer><b>مملوك</b><em>تجهيز</em></footer></button>
-              <button className="buy-card" data-buy="sniper" type="button"><span className="slot">02</span><div className="weapon-icon sniper-icon"></div><h3>LR-8</h3><p>طلقة حاسمة ومنظار دقيق. بطيئة عند التحرك.</p><footer><b>$1,200</b><em>شراء وتجهيز</em></footer></button>
+              <button className="buy-card" data-buy="rifle" type="button"><span className="slot">01</span><div className="weapon-icon rifle-icon"></div><h3>AR-4</h3><p>بندقية آلية متوازنة للمدى القريب والمتوسط.</p><footer><b>$1,500</b><em>شراء وتجهيز</em></footer></button>
+              <button className="buy-card" data-buy="sniper" type="button"><span className="slot">02</span><div className="weapon-icon sniper-icon"></div><h3>LR-8</h3><p>طلقة حاسمة ومنظار دقيق. بطيئة عند التحرك.</p><footer><b>$2,400</b><em>شراء وتجهيز</em></footer></button>
               <button className="buy-card armor-card" data-buy="armor" type="button"><span className="slot">+</span><div className="armor-icon">◆</div><h3>درع تكتيكي</h3><p>يمتص 50٪ من الضرر حتى نفاد قيمته.</p><footer><b>$650</b><em>+50 درع</em></footer></button>
             </div>
             <div className="buy-actions"><span id="buy-tip">القضاء على خصم يمنحك $150</span><button id="next-round-btn" className="primary-btn" type="button">ابدأ الجولة <kbd>SPACE</kbd></button></div>

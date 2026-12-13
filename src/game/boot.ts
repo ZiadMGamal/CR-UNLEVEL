@@ -20,6 +20,8 @@ import type { S2CPlayerInfo } from "@/shared/types";
 
 type Mode = "title" | "playing" | "paused" | "buy" | "victory" | "gameover" | "roundSummary";
 
+const ARMOR_COST = 650;
+
 interface DebugSnapshot { mode: Mode; health: number; armor: number; credits: number; round: number; enemies: number; calls: number; triangles: number; fps: number; assets: number; lastShot: string; weapon: { present: boolean; visible: boolean; center: number[]; size: number[] }; }
 
 interface RemotePlayerData {
@@ -103,7 +105,14 @@ class Game {
   private health = 100;
   private armor = 0;
   private hasHelmet = false;
-  private credits: number = GAME.START_CREDITS;
+  /** Multiplayer balance, as last reported by the server. */
+  private netCredits: number = GAME.START_CREDITS;
+  /** Single source of truth for money: the EconomyManager offline, the server online. */
+  private get credits(): number {
+    return this.networkMode ? this.netCredits : this.economy.getCredits("attackers");
+  }
+  /** Set when the player dies; their bought gear is lost before the next round. */
+  private diedThisRound = false;
   private kills = 0;
   private deaths = 0;
   private shots = 0;
@@ -362,7 +371,7 @@ class Game {
         if (playerId === this.myPlayerId) {
           this.kills = kills;
           this.deaths = deaths;
-          this.credits = credits;
+          this.netCredits = credits;
         }
       };
       networkClient.onPlayerRespawned = (playerId, position, team) => {
@@ -539,6 +548,12 @@ class Game {
   }
 
   private onRoundEnded(winner: TeamId, reason: string): void {
+    if (!this.networkMode) {
+      // The player is always on the attacking side in single player.
+      if (winner === "attackers") this.economy.rewardRoundWin("attackers");
+      else this.economy.rewardRoundLoss("attackers");
+      this.updateUI();
+    }
     this.showBanner(`جولة انتهت`, winner === "attackers" ? "الهجوم فاز" : "الدفاع فاز", `السبب: ${reason}`, 3.0);
   }
 
@@ -546,10 +561,11 @@ class Game {
     if (this.networkMode) { this.networkLobbyAction(); return; }
     this.health = 100; this.armor = 0; this.hasHelmet = false;
     this.kills = 0; this.deaths = 0; this.shots = 0; this.hits = 0;
-    this.credits = GAME.START_CREDITS;
+    this.diedThisRound = false;
     this.economy.resetMatch();
     this.teamManager.resetMatch();
     this.weaponSystem.resetMatch();
+    this.showWeapon("pistol");
     this.audio.startMusic();
     // Round 1 starts with the default loadout: go straight from "buy" into the short freeze,
     // so the RoundManager reaches "active" a few seconds later instead of idling in "buy".
@@ -606,10 +622,23 @@ class Game {
     this.playerPos.copy(spawn);
     this.yaw = 0; this.pitch = 0;
     this.fireCooldown = 0; this.reloadTimer = 0; this.grace = 2.2; this.weaponKick = 0;
-    this.health = 100; this.armor = 0; this.hasHelmet = false;
-    this.currentWeapon = "pistol";
+    this.health = 100;
+    if (this.diedThisRound) {
+      // Gear bought for a round is lost on death; survivors keep armor and weapons.
+      this.armor = 0; this.hasHelmet = false;
+      this.weaponSystem.resetMatch();
+      this.diedThisRound = false;
+    }
+    // Keep the 3D model, HUD and fire stats on the weapon the WeaponSystem actually has equipped.
+    this.showWeapon(this.weaponSystem.getCurrentWeapon());
     this.aiming = false;
     this.triggerHeld = false; this.triggerPressed = false;
+  }
+
+  private showWeapon(id: WeaponId): void {
+    this.weaponSystem.equip(id);
+    this.currentWeapon = id;
+    this.weaponModels.forEach((model, key) => { model.visible = key === id; });
   }
 
   private pause(): void {
@@ -629,6 +658,8 @@ class Game {
 
   private openBuy(): void {
     if (document.pointerLockElement) document.exitPointerLock();
+    // New buy phase: refill magazines of owned weapons and per-round equipment.
+    if (!this.networkMode) this.weaponSystem.resetRound();
     this.setMode("buy");
     $("round-result").textContent = `النتيجة الآن ${this.roundManager.scores.attackers} — ${this.roundManager.scores.defenders}. جهّز نفسك للجولة ${this.roundManager.roundNumber}.`;
     this.updateBuyUI();
@@ -656,29 +687,39 @@ class Game {
       networkClient.purchase(item);
       return;
     }
-    const team = "attackers" as TeamId;
+    const team: TeamId = "attackers";
     if (item === "armor") {
-      const result = this.weaponSystem.purchaseEquipment("armor", 650, this.credits);
-      if (result.success) { this.credits = result.remaining; this.armor = Math.min(100, this.armor + 50); this.audio.sfx("pickup"); }
-      else this.audio.dry();
-    } else {
+      // Armor can be topped up every round until it is full; the money comes out of the economy.
+      if (this.armor < 100 && this.economy.purchase(team, ARMOR_COST)) {
+        this.armor = Math.min(100, this.armor + 50);
+        this.audio.sfx("pickup");
+      } else this.audio.dry();
+    } else if (this.weaponSystem.getWeapon(item).owned) {
+      this.showWeapon(item); // already owned: the card just equips it
+      this.audio.sfx("ui");
+    } else if (this.economy.canAfford(team, WEAPONS[item].cost)) {
       const result = this.weaponSystem.purchaseWeapon(item, WEAPONS[item].cost, this.credits);
-      if (result.success) { this.credits = result.remaining; this.weaponSystem.equip(item); this.currentWeapon = item; this.audio.sfx("pickup"); }
-      else this.audio.dry();
-    }
+      if (result.success && this.economy.purchase(team, WEAPONS[item].cost)) {
+        this.showWeapon(item);
+        this.audio.sfx("pickup");
+      } else this.audio.dry();
+    } else this.audio.dry();
     this.updateUI(); this.updateBuyUI();
   }
 
   private updateBuyUI(): void {
     $("buy-credits").textContent = `$${this.credits.toLocaleString("en-US")}`;
-    const sniper = document.querySelector<HTMLButtonElement>('[data-buy="sniper"]')!;
-    const w = this.weaponSystem.getWeapon("sniper");
-    sniper.disabled = !w.owned && this.credits < WEAPONS.sniper.cost;
-    const footer = sniper.querySelector("footer")!;
-    footer.querySelector("b")!.textContent = w.owned ? "مملوك" : `$${WEAPONS.sniper.cost}`;
-    footer.querySelector("em")!.textContent = w.owned ? "تجهيز" : "شراء وتجهيز";
+    for (const id of ["rifle", "sniper"] as const) {
+      const card = document.querySelector<HTMLButtonElement>(`[data-buy="${id}"]`);
+      if (!card) continue;
+      const w = this.weaponSystem.getWeapon(id);
+      card.disabled = !w.owned && this.credits < WEAPONS[id].cost;
+      const footer = card.querySelector("footer")!;
+      footer.querySelector("b")!.textContent = w.owned ? "مملوك" : `$${WEAPONS[id].cost.toLocaleString("en-US")}`;
+      footer.querySelector("em")!.textContent = w.owned ? "تجهيز" : "شراء وتجهيز";
+    }
     const armor = document.querySelector<HTMLButtonElement>('[data-buy="armor"]')!;
-    armor.disabled = this.credits < 650 || this.armor >= 100;
+    armor.disabled = this.credits < ARMOR_COST || this.armor >= 100;
     armor.querySelector("footer em")!.textContent = this.armor >= 100 ? "الدرع مكتمل" : "+50 درع";
   }
 
@@ -760,7 +801,6 @@ class Game {
           this.hits++;
           this.kills++;
           this.economy.rewardKill("attackers");
-          this.credits = this.economy.getCredits("attackers");
           this.showHitmarker(true);
           this.effects.burst(_end, 14, 2.8);
           this.audio.sfx("hit");
@@ -802,6 +842,7 @@ class Game {
     this.audio.hurt();
     if (result.killed) {
       this.deaths++;
+      this.diedThisRound = true;
       this.finishRound(false);
     }
     this.updateUI();
@@ -822,9 +863,7 @@ class Game {
 
 private onBotKilled(botId: number): void {
     this.kills++;
-    this.credits += GAME.KILL_REWARD;
     this.economy.rewardKill("attackers");
-    this.credits = this.economy.getCredits("attackers");
 
     const item = document.createElement("div");
     item.innerHTML = `<b>أنت</b> › 특수 요원 <span>+$${GAME.KILL_REWARD}</span>`;
