@@ -4,6 +4,7 @@
  */
 
 import { createServer } from "node:http";
+import { randomInt } from "node:crypto";
 import { Server as IOServer, Socket } from "socket.io";
 import type {
   TeamId, WeaponId, RoundState,
@@ -51,16 +52,45 @@ const EMPTY_ROOM_GRACE_MS = 10000;
 /** First team to win a majority of MAX_ROUNDS takes the match (2 of 3). */
 const WIN_SCORE = Math.floor(MAX_ROUNDS / 2) + 1;
 
+const MAX_NAME_LENGTH = 32;
+const MIN_ROOM_PLAYERS = 2;
+const MAX_ROOM_PLAYERS = 10;
+/** Messages a socket may send per second on average (the client sends ~60 inputs/s), and its burst. */
+const RATE_LIMIT_PER_SECOND = 120;
+const RATE_LIMIT_BURST = 180;
+
+/**
+ * Browsers may only connect from the game's own origins. CLIENT_ORIGIN can list several,
+ * comma-separated; by default only the local Vite dev server is allowed. Never "*" with credentials.
+ */
+const ALLOWED_ORIGINS = (process.env.CLIENT_ORIGIN || "http://localhost:3000,http://127.0.0.1:3000")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+
 const httpServer = createServer();
 const io = new IOServer(httpServer, {
   cors: {
-    origin: process.env.CLIENT_ORIGIN || "*",
+    origin: ALLOWED_ORIGINS,
     methods: ["GET", "POST"],
-    credentials: true,
+    credentials: false,
   },
+  // Game messages are tiny; refuse megabyte payloads outright.
+  maxHttpBufferSize: 16 * 1024,
   pingTimeout: 5000,
   pingInterval: 2500,
 });
+
+/** Trimmed string of at most MAX_NAME_LENGTH characters, or the fallback when not a usable string. */
+function cleanName(value: unknown, fallback: string): string {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, MAX_NAME_LENGTH);
+  return trimmed || fallback;
+}
+
+function isTeamId(value: unknown): value is TeamId {
+  return value === "attackers" || value === "defenders";
+}
 
 interface RoomPlayer {
   id: string;
@@ -148,7 +178,7 @@ function generateRoomCode(): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let code = "";
   for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
-    code += chars.charAt(Math.floor(Math.random() * chars.length));
+    code += chars.charAt(randomInt(chars.length)); // unguessable invite codes
   }
   return code;
 }
@@ -209,7 +239,11 @@ function sendToSocket(socketId: string, message: object): void {
 }
 
 function broadcastRoomList(): void {
-  const roomsList = Array.from(rooms.values()).map(createRoomInfo);
+  // Public summary only: room codes are invites and must not leak to every connected socket.
+  const roomsList = Array.from(rooms.values()).map((r) => {
+    const { roomCode: _code, hostId: _host, ...publicInfo } = createRoomInfo(r);
+    return publicInfo;
+  });
   io.emit("message", { type: "room_list", rooms: roomsList } as any);
 }
 
@@ -370,7 +404,23 @@ io.on("connection", (socket: Socket) => {
 
   socket.emit("message", { type: "connection_status", connected: true, reconnecting: false } as any);
 
+  // Token bucket: refill RATE_LIMIT_PER_SECOND tokens a second, up to RATE_LIMIT_BURST.
+  let tokens = RATE_LIMIT_BURST;
+  let lastRefill = Date.now();
+  let warned = false;
+
   socket.on("message", (msg: unknown) => {
+    const nowMs = Date.now();
+    tokens = Math.min(RATE_LIMIT_BURST, tokens + ((nowMs - lastRefill) / 1000) * RATE_LIMIT_PER_SECOND);
+    lastRefill = nowMs;
+    if (tokens < 1) {
+      if (!warned) sendToSocket(socket.id, { type: "error", message: "Too many messages" } as any);
+      warned = true;
+      return;
+    }
+    tokens -= 1;
+    warned = false;
+
     // Reject anything that is not a plain object with a string `type` before touching it.
     if (!msg || typeof msg !== "object" || Array.isArray(msg) || typeof (msg as { type?: unknown }).type !== "string") {
       sendToSocket(socket.id, { type: "error", message: "Invalid message" } as any);
@@ -451,16 +501,22 @@ function handleCreateRoom(socket: Socket, data: C2SCreateRoom): void {
     return;
   }
 
+  const maxPlayers = data.maxPlayers ?? MAX_ROOM_PLAYERS;
+  if (!Number.isInteger(maxPlayers) || maxPlayers < MIN_ROOM_PLAYERS || maxPlayers > MAX_ROOM_PLAYERS) {
+    sendToSocket(socket.id, { type: "error", message: `maxPlayers must be ${MIN_ROOM_PLAYERS}-${MAX_ROOM_PLAYERS}` } as any);
+    return;
+  }
+
   let roomCode: string;
   do { roomCode = generateRoomCode(); } while (rooms.has(roomCode));
 
   const playerId = socket.id;
   const room: Room = {
     roomCode,
-    roomName: data.roomName || "Unnamed Room",
+    roomName: cleanName(data.roomName, "Unnamed Room"),
     hostId: playerId,
     players: new Map(),
-    maxPlayers: data.maxPlayers ?? 10,
+    maxPlayers,
     status: "waiting",
     createdAt: Date.now(),
     lastActivity: Date.now(),
@@ -475,7 +531,7 @@ function handleCreateRoom(socket: Socket, data: C2SCreateRoom): void {
   const team = assignTeam(room);
   const player: RoomPlayer = {
     id: playerId,
-    name: data.playerName || "Player",
+    name: cleanName(data.playerName, "Player"),
     team,
     ready: false,
     alive: true,
@@ -523,7 +579,7 @@ function handleJoinRoom(socket: Socket, data: C2SJoinRoom): void {
     return;
   }
 
-  const room = rooms.get(data.roomCode);
+  const room = typeof data.roomCode === "string" ? rooms.get(data.roomCode.trim().toUpperCase()) : undefined;
   if (!room) {
     sendToSocket(socket.id, { type: "error", message: "Invalid room code" } as any);
     return;
@@ -543,7 +599,7 @@ function handleJoinRoom(socket: Socket, data: C2SJoinRoom): void {
   const team = assignTeam(room);
   const player: RoomPlayer = {
     id: playerId,
-    name: data.playerName || "Player",
+    name: cleanName(data.playerName, "Player"),
     team,
     ready: false,
     alive: true,
@@ -627,6 +683,10 @@ function handleSetReady(socket: Socket, data: C2SSetReady): void {
 
   const p = room.players.get(playerId);
   if (!p) return;
+  if (typeof data.ready !== "boolean") {
+    sendToSocket(socket.id, { type: "error", message: "Invalid ready value" } as any);
+    return;
+  }
   p.ready = data.ready;
   room.lastActivity = Date.now();
   updateRoomPlayers(room);
@@ -642,6 +702,10 @@ function handleSetTeam(socket: Socket, data: C2SSetTeam): void {
 
   const p = room.players.get(playerId);
   if (!p) return;
+  if (!isTeamId(data.team)) {
+    sendToSocket(socket.id, { type: "error", message: "Invalid team" } as any);
+    return;
+  }
 
   const counts = getTeamCounts(room);
   const targetCount = p.team === data.team ? counts[data.team] - 1 : counts[data.team];
